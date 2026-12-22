@@ -145,8 +145,22 @@ object NowPlaying {
         )
     }
 
+    // v2.0.3: cache the downscaled cover by source identity. info()
+    // runs every second for the progress tick; re-scaling the same
+    // album art each time was pure main-thread waste + GC churn.
+    @Volatile private var lastArtSrc: Bitmap? = null
+    @Volatile private var lastArtScaled: Bitmap? = null
+
     private fun downscale(bmp: Bitmap?, maxPx: Int): Bitmap? {
         bmp ?: return null
+        if (bmp === lastArtSrc) return lastArtScaled
+        val scaled = downscaleUncached(bmp, maxPx)
+        lastArtSrc = bmp
+        lastArtScaled = scaled
+        return scaled
+    }
+
+    private fun downscaleUncached(bmp: Bitmap, maxPx: Int): Bitmap? {
         val w = bmp.width; val h = bmp.height
         if (w <= 0 || h <= 0) return null
         val longest = maxOf(w, h)
@@ -251,13 +265,55 @@ object NowPlaying {
 class ProgressLineView(context: Context) : View(context) {
     var fraction: Float = 0f
         set(v) {
-            field = v.coerceIn(0f, 1f)
-            invalidate()
+            val nv = v.coerceIn(0f, 1f)
+            if (kotlin.math.abs(field - nv) > 0.0005f) {
+                field = nv
+                invalidate()
+            }
         }
     var trackColor: Int = Color.argb(56, 255, 255, 255)
     var fillColor: Int = Color.WHITE
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val tmpRect = RectF()
+    private var animator: android.animation.ValueAnimator? = null
+    // v2.0.7: glowing playhead + shimmer band while playing
+    private var playingNow = false
+    private var shimmerPhase = 0f
+
+    /**
+     * v2.0.3: glide to [target] over ~1s (the tick interval) while
+     * playing, so the bar moves continuously instead of jumping once
+     * a second. Paused / track change snaps immediately.
+     */
+    fun animateTo(target: Float, playing: Boolean) {
+        val t = target.coerceIn(0f, 1f)
+        playingNow = playing
+        animator?.cancel()
+        animator = null
+        if (!playing || t < fraction - 0.02f || kotlin.math.abs(t - fraction) < 0.0005f) {
+            fraction = t
+            invalidate()
+            return
+        }
+        animator = android.animation.ValueAnimator.ofFloat(fraction, t).apply {
+            duration = 1050
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                fraction = it.animatedValue as Float
+                // shimmer travels along the filled part as it glides
+                shimmerPhase = (shimmerPhase + 0.016f) % 1f
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        animator?.cancel()
+        animator = null
+        super.onDetachedFromWindow()
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -266,11 +322,36 @@ class ProgressLineView(context: Context) : View(context) {
         val r = h / 2f
         p.style = Paint.Style.FILL
         p.color = trackColor
-        canvas.drawRoundRect(RectF(0f, 0f, w, h), r, r, p)
+        canvas.drawRoundRect(tmpRect.apply { set(0f, 0f, w, h) }, r, r, p)
         if (fraction > 0f) {
             p.color = fillColor
             val fw = maxOf(h, w * fraction)
-            canvas.drawRoundRect(RectF(0f, 0f, fw, h), r, r, p)
+            canvas.drawRoundRect(tmpRect.apply { set(0f, 0f, fw, h) }, r, r, p)
+            if (playingNow) {
+                // v2.0.7: soft shimmer band sweeping the fill +
+                // a breathing glow dot riding the playhead
+                val bandW = w * 0.22f
+                val bx = -bandW + (fw + bandW * 2) * shimmerPhase
+                p.shader = android.graphics.LinearGradient(
+                    bx - bandW, 0f, bx + bandW, 0f,
+                    intArrayOf(android.graphics.Color.argb(0, 255, 255, 255),
+                        android.graphics.Color.argb(120, 255, 255, 255),
+                        android.graphics.Color.argb(0, 255, 255, 255)),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    android.graphics.Shader.TileMode.CLAMP)
+                canvas.save()
+                canvas.clipRect(0f, 0f, fw, h)
+                canvas.drawRect(tmpRect.apply { set(0f, 0f, fw, h) }, p)
+                canvas.restore()
+                p.shader = null
+                val pulse = 0.5f + 0.5f *
+                    kotlin.math.sin(shimmerPhase * Math.PI.toFloat() * 4f)
+                p.color = android.graphics.Color.argb(
+                    (90 + 90 * pulse).toInt(), 255, 255, 255)
+                canvas.drawCircle(fw, h / 2f, h * (0.85f + 0.35f * pulse), p)
+                p.color = android.graphics.Color.WHITE
+                canvas.drawCircle(fw, h / 2f, h * 0.62f, p)
+            }
         }
     }
 }

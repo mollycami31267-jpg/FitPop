@@ -29,7 +29,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
-import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -65,6 +64,11 @@ object Popup {
     private var headerBatterySlot: LinearLayout? = null
     private var npTicker: Runnable? = null
     private var volReceiver: BroadcastReceiver? = null
+    private var exitingView: View? = null
+    // v2.0.4 animation state
+    private var batteryCountAnim: ValueAnimator? = null
+    private var shownBattery: Float = -1f
+    private var exitSink = false
 
     fun canShow(context: Context): Boolean = Settings.canDrawOverlays(context)
 
@@ -163,6 +167,8 @@ object Popup {
             // semibold, small green dot + 已连接 under it, iOS style.
             // Classic: name + bluetooth/check row as before.
             var check: CheckView? = null
+            var illustrationView: View? = null
+            var statusDot: View? = null
             val topCol = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -187,12 +193,13 @@ object Popup {
                 gravity = Gravity.CENTER_VERTICAL
             }
             if (glass) {
-                statusRow.addView(View(ctx).apply {
+                statusDot = View(ctx).apply {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
                         setColor(Palette.GREEN)
                     }
-                }, LinearLayout.LayoutParams(dp(7), dp(7)))
+                }
+                statusRow.addView(statusDot, LinearLayout.LayoutParams(dp(7), dp(7)))
                 statusRow.addView(shadowText(TextView(ctx).apply {
                     text = "已连接"
                     textSize = 12f
@@ -227,7 +234,8 @@ object Popup {
                 gravity = Gravity.CENTER_VERTICAL
             }
             if (Prefs.showIllustration(ctx)) {
-                headerRow.addView(DeviceIllustrationView(ctx, prof.type),
+                illustrationView = DeviceIllustrationView(ctx, prof.type)
+                headerRow.addView(illustrationView,
                     LinearLayout.LayoutParams(dp(40), dp(40)).apply {
                         rightMargin = dp(10) })
             }
@@ -267,7 +275,10 @@ object Popup {
                         gravity = Gravity.CENTER_HORIZONTAL
                         setPadding(dp(10), 0, dp(10), 0)
                     }
-                    val r = BatteryRingView(ctx).apply { this.level = level }
+                    val r = BatteryRingView(ctx).apply {
+                        this.level = level
+                        displayLevel = if (level in 0..100) 0f else level.toFloat()
+                    }
                     rings.add(r)
                     col.addView(r, LinearLayout.LayoutParams(dp(ringDp), dp(ringDp)))
                     val lab = shadowText(TextView(ctx).apply {
@@ -303,12 +314,14 @@ object Popup {
                 }
                 batteryIcon = BatteryIconView(ctx).apply {
                     level = battery
+                    displayLevel = if (battery in 0..100) 0f else battery.toFloat()
                     lowThreshold = Prefs.lowBattThreshold(ctx)
                 }
                 battRow.addView(batteryIcon, LinearLayout.LayoutParams(
                     dp(if (glass) 30 else 34), dp(if (glass) 15 else 17)))
                 batteryLabel = shadowText(TextView(ctx).apply {
-                    text = batteryText(battery)
+                    // v2.0.4: counts up from 0 during the entrance
+                    text = if (battery in 0..100) "0%" else batteryText(battery)
                     textSize = if (glass) 15f else 17f
                     setTextColor(if (isLow(ctx, battery)) Color.parseColor("#FF6B60") else Color.WHITE)
                     typeface = if (glass) semibold else Typeface.DEFAULT_BOLD
@@ -367,22 +380,65 @@ object Popup {
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
             val npProgress = ProgressLineView(ctx)
+            // v2.0.4: dancing equalizer beside the progress line
+            val npEqualizer = EqualizerView(ctx)
+            var npArtWrapRef: View? = null
             val npTime = shadowText(TextView(ctx).apply {
                 textSize = 10f
                 setTextColor(Color.argb(190, 255, 255, 255))
             })
+            var lastArt: android.graphics.Bitmap? = null
+            var lastSongKey: String? = null
             fun updateNp(info: NowPlaying.Info?) {
                 if (info == null) return // keep last song frozen; no placeholder row
                 npInfo = info
                 npPlaying = info.playing
-                npArt.setImageBitmap(info.art)
-                if (npTitle.text?.toString() != info.title) npTitle.text = info.title
-                npArtist.text = info.artist.ifBlank { "未知歌手" }
-                npProgress.fraction = if (info.durationMs > 0 && info.positionMs >= 0)
-                    info.positionMs.toFloat() / info.durationMs else 0f
-                npTime.text = if (info.durationMs > 0)
+                npEqualizer.setPlaying(info.playing)
+                // v2.0.4: track change = cover crossfade+scale,
+                // title slides in from the right
+                val songKey = info.title + "|" + info.artist
+                val songChanged = lastSongKey != null && lastSongKey != songKey
+                lastSongKey = songKey
+                // v2.0.3: this runs every second; only touch views
+                // whose content actually changed (setImageBitmap /
+                // setText force redraw + layout work each tick).
+                if (info.art !== lastArt) {
+                    lastArt = info.art
+                    if (songChanged) {
+                        npArt.animate().cancel()
+                        npArt.alpha = 0.15f
+                        npArt.scaleX = 0.9f; npArt.scaleY = 0.9f
+                        npArt.setImageBitmap(info.art)
+                        npArt.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                            .setDuration(420).setInterpolator(Motion.popSoft).start()
+                    } else npArt.setImageBitmap(info.art)
+                }
+                if (npTitle.text?.toString() != info.title) {
+                    npTitle.text = info.title
+                    if (songChanged) {
+                        npTitle.animate().cancel()
+                        npTitle.alpha = 0f
+                        npTitle.translationX = dp(22).toFloat()
+                        npTitle.animate().alpha(1f).translationX(0f)
+                            .setDuration(420).setInterpolator(Motion.easeOut).start()
+                        npArtist.animate().cancel()
+                        npArtist.alpha = 0f
+                        npArtist.translationX = dp(14).toFloat()
+                        npArtist.animate().alpha(1f).translationX(0f)
+                            .setStartDelay(60).setDuration(420)
+                            .setInterpolator(Motion.easeOut).start()
+                    }
+                }
+                val artist = info.artist.ifBlank { "未知歌手" }
+                if (npArtist.text?.toString() != artist) npArtist.text = artist
+                npProgress.animateTo(
+                    if (info.durationMs > 0 && info.positionMs >= 0)
+                        info.positionMs.toFloat() / info.durationMs else 0f,
+                    info.playing)
+                val time = if (info.durationMs > 0)
                     "${NowPlaying.fmtTime(info.positionMs)} / ${NowPlaying.fmtTime(info.durationMs)}"
                 else ""
+                if (npTime.text?.toString() != time) npTime.text = time
             }
             val npRowView: View? = if (npEnabled && npInfo != null) {
                 val row = LinearLayout(ctx).apply {
@@ -413,6 +469,7 @@ object Popup {
                 artWrap.addView(npArt, FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT))
+                npArtWrapRef = artWrap
                 row.addView(artWrap, LinearLayout.LayoutParams(dp(36), dp(36)))
                 val texts = LinearLayout(ctx).apply {
                     orientation = LinearLayout.VERTICAL
@@ -428,6 +485,8 @@ object Popup {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
+                progRow.addView(npEqualizer, LinearLayout.LayoutParams(dp(20), dp(14)).apply {
+                    rightMargin = dp(8) })
                 progRow.addView(npProgress, LinearLayout.LayoutParams(0, dp(3), 1f))
                 progRow.addView(npTime, LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -484,7 +543,8 @@ object Popup {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
             }
-            fun ctrlButton(kind: Int, big: Boolean, onClick: () -> Unit): FrameLayout {
+            fun ctrlButton(kind: Int, big: Boolean, dir: Float = 0f,
+                           onClick: () -> Unit): FrameLayout {
                 val size = dp(if (big) 40 else 38)
                 return FrameLayout(ctx).apply {
                     // glass: plain glyphs inside the one control bar,
@@ -498,13 +558,35 @@ object Popup {
                     isClickable = true
                     if (glass) Glass.pressMorph(this)
                     val iconDp = if (big) 26 else 23
-                    addView(MediaIconView(ctx, kind),
+                    val icon = MediaIconView(ctx, kind)
+                    addView(icon,
                         FrameLayout.LayoutParams(dp(iconDp), dp(iconDp), Gravity.CENTER))
+                    // v2.0.7: tap ripple ring overlay
+                    val ringBurst = RingBurstView(ctx)
+                    addView(ringBurst, FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT))
+                    tag = ringBurst
                     layoutParams = LinearLayout.LayoutParams(size, size).apply {
                         leftMargin = dp(10)
                         rightMargin = dp(10)
                     }
-                    setOnClickListener { onClick() }
+                    setOnClickListener {
+                        (tag as? RingBurstView)?.burst()
+                        // v2.0.4: directional nudge toward the skip
+                        if (dir != 0f) {
+                            icon.animate().cancel()
+                            icon.translationX = 0f
+                            icon.animate().translationX(dir * dp(7))
+                                .setDuration(110).setInterpolator(Motion.easeOut)
+                                .withEndAction {
+                                    icon.animate().translationX(0f)
+                                        .setDuration(300)
+                                        .setInterpolator(Motion.pop).start()
+                                }.start()
+                        }
+                        onClick()
+                    }
                 }
             }
             val playIcon = MediaIconView(ctx,
@@ -520,26 +602,33 @@ object Popup {
                 if (glass) Glass.pressMorph(this)
                 val playIconDp = 26
                 addView(playIcon, FrameLayout.LayoutParams(dp(playIconDp), dp(playIconDp), Gravity.CENTER))
+                val playRing = RingBurstView(ctx)
+                addView(playRing, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT))
+                tag = playRing
                 val playSize = dp(40)
                 layoutParams = LinearLayout.LayoutParams(playSize, playSize).apply {
                     leftMargin = dp(10)
                     rightMargin = dp(10)
                 }
                 setOnClickListener {
+                    (tag as? RingBurstView)?.burst()
                     transport({ tc -> if (npPlaying) tc.pause() else tc.play() },
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    // optimistic morph right away, corrected below
+                    playIcon.setKindAnimated(if (npPlaying) 1 else 2)
                     handler.postDelayed({
-                        playIcon.kind =
-                            if (npPlaying || audio?.isMusicActive == true) 2 else 1
-                        playIcon.invalidate()
+                        playIcon.setKindAnimated(
+                            if (npPlaying || audio?.isMusicActive == true) 2 else 1)
                     }, 350)
                 }
             }
-            ctrlRow.addView(ctrlButton(0, false) {
+            ctrlRow.addView(ctrlButton(0, false, -1f) {
                 transport({ it.skipToPrevious() }, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             })
             ctrlRow.addView(playBtn)
-            ctrlRow.addView(ctrlButton(3, false) {
+            ctrlRow.addView(ctrlButton(3, false, 1f) {
                 transport({ it.skipToNext() }, KeyEvent.KEYCODE_MEDIA_NEXT)
             })
 
@@ -561,30 +650,68 @@ object Popup {
                 textSize = 11f
                 setTextColor(Color.argb(if (glass) 205 else 255, 255, 255, 255))
             }))
+            // v2.0.7: speaker waves that pulse on every volume change
+            val volWaves = VolumeWavesView(ctx)
+            volRow.addView(volWaves, LinearLayout.LayoutParams(dp(26), dp(18)).apply {
+                leftMargin = dp(4) })
             val volPct = shadowText(TextView(ctx).apply {
                 textSize = 11f
                 gravity = Gravity.END
                 setTextColor(Color.argb(215, 255, 255, 255))
             })
-            fun streamMax(): Int = try {
+            // v2.0.3: cache stream max (was an AudioManager IPC on
+            // every seek event); refreshed in syncVolume().
+            var cachedStreamMax = try {
                 audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
             } catch (t: Throwable) { 15 }
+            fun streamMax(): Int = cachedStreamMax
             fun streamCur(): Int = try {
                 audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
             } catch (t: Throwable) { 0 }
             var volTracking = false
+            var volAnim: ValueAnimator? = null
+            var volSyncedOnce = false
             val seek = SeekBar(ctx).apply {
                 minimumHeight = dp(24); setPadding(dp(6), 0, dp(6), 0)
                 max = streamMax()
                 progress = streamCur()
             }
             fun syncVolume() {
+                cachedStreamMax = try {
+                    audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: cachedStreamMax
+                } catch (t: Throwable) { cachedStreamMax }
                 val max = streamMax()
                 val cur = streamCur().coerceIn(0, max)
                 if (seek.max != max) seek.max = max
-                if (!volTracking && seek.progress != cur) seek.progress = cur
-                volPct.text = if (max > 0) "${cur * 100 / max}%" else ""
+                volWaves.level = if (max > 0) cur.toFloat() / max else 0f
+                if (volSyncedOnce && !volTracking && seek.progress != cur)
+                    volWaves.pulse()
+                if (!volTracking && seek.progress != cur) {
+                    // v2.0.4: external volume keys glide the slider
+                    // to the new index instead of teleporting
+                    volAnim?.cancel()
+                    if (volSyncedOnce && kotlin.math.abs(cur - seek.progress) <= max) {
+                        val from = seek.progress
+                        volAnim = ValueAnimator.ofInt(from, cur).apply {
+                            duration = 280
+                            interpolator = Motion.easeOut
+                            addUpdateListener {
+                                seek.progress = it.animatedValue as Int
+                                val m = streamMax()
+                                val pct = if (m > 0)
+                                    "${seek.progress * 100 / m}%" else ""
+                                if (volPct.text?.toString() != pct) volPct.text = pct
+                            }
+                            start()
+                        }
+                    } else seek.progress = cur
+                }
+                volSyncedOnce = true
+                val pct = if (max > 0) "${cur * 100 / max}%" else ""
+                if (volPct.text?.toString() != pct) volPct.text = pct
             }
+            var lastVolDismissAt = 0L
+            var lastWaveAt = 0L
             seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, v: Int, fromUser: Boolean) {
                     if (fromUser) {
@@ -593,14 +720,52 @@ object Popup {
                                 v.coerceIn(0, streamMax()), 0)
                         } catch (t: Throwable) { /* ignore */ }
                         val max = streamMax()
-                        volPct.text = if (max > 0) "${v * 100 / max}%" else ""
-                        scheduleDismiss(ctx)
+                        val pct = if (max > 0) "${v * 100 / max}%" else ""
+                        if (volPct.text?.toString() != pct) volPct.text = pct
+                        volWaves.level = if (max > 0) v.toFloat() / max else 0f
+                        val nowMs = android.os.SystemClock.uptimeMillis()
+                        if (nowMs - lastWaveAt > 160) {
+                            lastWaveAt = nowMs
+                            volWaves.pulse()
+                        }
+                        // v2.0.3: rescheduling dismiss reads prefs;
+                        // once a second while dragging is plenty.
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastVolDismissAt > 1000) {
+                            lastVolDismissAt = now
+                            scheduleDismiss(ctx)
+                        }
                     }
                 }
-                override fun onStartTrackingTouch(sb: SeekBar?) { volTracking = true }
+                override fun onStartTrackingTouch(sb: SeekBar?) {
+                    volTracking = true
+                    volAnim?.cancel()
+                    // v2.0.4: thumb grows, % number pops while dragging
+                    (seek.thumb as? GlassThumbDrawable)?.let { thumb ->
+                        ValueAnimator.ofFloat(thumb.scale, 1.45f).apply {
+                            duration = 180; interpolator = Motion.popSoft
+                            addUpdateListener { thumb.scale = it.animatedValue as Float }
+                            start()
+                        }
+                    }
+                    volPct.animate().cancel()
+                    volPct.scaleX = 1f; volPct.scaleY = 1f
+                    volPct.animate().scaleX(1.3f).scaleY(1.3f)
+                        .setDuration(200).setInterpolator(Motion.pop).start()
+                }
                 override fun onStopTrackingTouch(sb: SeekBar?) {
                     volTracking = false
+                    (seek.thumb as? GlassThumbDrawable)?.let { thumb ->
+                        ValueAnimator.ofFloat(thumb.scale, 1f).apply {
+                            duration = 260; interpolator = Motion.pop
+                            addUpdateListener { thumb.scale = it.animatedValue as Float }
+                            start()
+                        }
+                    }
+                    volPct.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(280).setInterpolator(Motion.pop).start()
                     syncVolume() // settle on the system's real index
+                    scheduleDismiss(ctx)
                 }
             })
             if (glass) Glass.styleSeekBar(ctx, seek)
@@ -648,7 +813,7 @@ object Popup {
             bar.addView(volRow, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT))
-            content.addView(
+            val barPanel: View =
                 if (glass) glassPanel(24, bar, 10, 10)
                 else bar.apply {
                     setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -657,7 +822,8 @@ object Popup {
                         setColor(Color.argb(64, 255, 255, 255))
                         setStroke(dp(1), Color.argb(70, 255, 255, 255))
                     }
-                },
+                }
+            content.addView(barPanel,
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -680,8 +846,25 @@ object Popup {
             pill.minimumWidth = dp(120)
             pill.isClickable = true
             if (glass) Glass.pressMorph(pill)
-            content.addView(pill, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply {
+            // v2.0.4: shimmer overlay clipped to the pill shape;
+            // one highlight sweep after the entrance settles
+            val pillShimmer = ShimmerView(ctx, 22)
+            val pillWrap = FrameLayout(ctx).apply {
+                clipToOutline = true
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(v: View, o: Outline) {
+                        o.setRoundRect(0, 0, v.width, v.height, dp(22).toFloat())
+                    }
+                }
+                addView(pill, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, dp(30)))
+                addView(pillShimmer, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT))
+            }
+            content.addView(pillWrap, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(6) })
 
             // ---- card height = measured content height (v1.7.1) ----
@@ -701,7 +884,13 @@ object Popup {
                 content.scaleX = k
                 content.scaleY = k
             }
-            val bgDrawable = BgLoader.load(ctx, cardW, cardH, deviceAddress)
+            // v2.0.3: never decode the background on the main thread
+            // before showing — that was the main popup-appear delay
+            // and entrance jank with big GIFs. Cache hit shows
+            // instantly; cache miss shows the theme gradient first
+            // and fades the art in when the background decode lands.
+            val bgFile = BgLoader.pickFile(ctx, deviceAddress)
+            val bgDrawable = bgFile?.let { BgLoader.cached(ctx, it, cardW, cardH) }
 
             // ---- root card: background fills it exactly ----
             val root = FrameLayout(ctx).apply {
@@ -717,27 +906,32 @@ object Popup {
                     }
                 }
             }
-            if (bgDrawable != null) {
+            var bgView: ImageView? = null
+            var bgScrim: View? = null
+            if (bgFile != null) {
                 // background = exactly card size, center-crop fill, no letterbox
-                val bgView = ImageView(ctx).apply {
+                bgView = ImageView(ctx).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageDrawable(bgDrawable)
+                    if (bgDrawable != null) setImageDrawable(bgDrawable)
+                    else alpha = 0f
                 }
                 root.addView(bgView, FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT))
                 // light scrim: darker at top/bottom edges only, art stays visible
                 val scrim = View(ctx).apply {
+                    if (bgDrawable == null) alpha = 0f
                     background = GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
                         intArrayOf(
-                            Color.argb(if (glass) 52 else 90, 0, 0, 0),
-                            Color.argb(0, 0, 0, 0),
-                            Color.argb(0, 0, 0, 0),
-                            Color.argb(if (glass) 66 else 110, 0, 0, 0)
+                            Color.argb(if (glass) 56 else 96, 24, 12, 64),
+                            Color.argb(0, 24, 12, 64),
+                            Color.argb(0, 24, 12, 64),
+                            Color.argb(if (glass) 72 else 118, 24, 12, 64)
                         )
                     )
                 }
+                bgScrim = scrim
                 root.addView(scrim, FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT))
@@ -753,6 +947,16 @@ object Popup {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT))
             }
+            // v2.0.7: connect sparkle burst from the illustration
+            val sparkles = SparkleBurstView(ctx)
+            root.addView(sparkles, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+            // v2.0.4: connect glow pulse around the card edge
+            val glow = GlowPulseView(ctx, 28)
+            root.addView(glow, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
             pill.setOnClickListener { animateOut(ctx, root) }
 
             // Glass: small transparent margin so the drop shadow shows
@@ -782,23 +986,81 @@ object Popup {
                 y = if (glass) dp(10) else dp(16)
             }
 
-            // tap to dismiss, swipe down to dismiss
+            // tap to dismiss, swipe down to dismiss (v2.0.3: grabbing
+            // the card cancels the entrance animation so finger and
+            // animator never fight; release uses distance OR fling
+            // velocity; snap-back uses the iOS ease-out curve)
             var downY = 0f
             var downTime = 0L
+            var startTransY = 0f
+            var lastMoveY = 0f
+            var lastMoveTime = 0L
+            var velocityY = 0f
             root.setOnTouchListener { v, e ->
                 when (e.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> { downY = e.rawY; downTime = e.eventTime; true }
+                    MotionEvent.ACTION_DOWN -> {
+                        v.animate().cancel()
+                        downY = e.rawY; downTime = e.eventTime
+                        startTransY = v.translationY
+                        lastMoveY = e.rawY; lastMoveTime = e.eventTime
+                        velocityY = 0f
+                        true
+                    }
                     MotionEvent.ACTION_MOVE -> {
                         val dy = e.rawY - downY
-                        if (dy > 0) v.translationY = dy
+                        val dt = (e.eventTime - lastMoveTime).coerceAtLeast(1)
+                        // v2.0.7: smoothed velocity — one jittery
+                        // sample no longer decides fling vs snap-back
+                        val instV = (e.rawY - lastMoveY) * 1000f / dt
+                        velocityY = velocityY * 0.65f + instV * 0.35f
+                        lastMoveY = e.rawY; lastMoveTime = e.eventTime
+                        val ty = startTransY + dy
+                        v.translationY = if (ty > 0) ty else ty * 0.25f
+                        v.alpha = (1f - (v.translationY / (dp(220).toFloat()))
+                            .coerceIn(0f, 0.55f))
+                        // v2.0.4: parallax tilt/shrink while dragging
+                        val dragF = (v.translationY / dp(220).toFloat())
+                            .coerceIn(0f, 1f)
+                        v.pivotY = v.height.toFloat()
+                        v.rotation = -2.2f * dragF
+                        val sc = 1f - 0.035f * dragF
+                        v.scaleX = sc; v.scaleY = sc
+                        // v2.0.7: inner parallax — background lags
+                        // behind, control panel leads slightly, so
+                        // the card feels layered in the hand
+                        if (bgDrawable == null ||
+                            bgDrawable is AnimatedImageDrawable)
+                            bgView?.translationY = -v.translationY * 0.22f
+                        barPanel.translationY = v.translationY * 0.10f
+                        pillWrap.translationY = v.translationY * 0.16f
                         true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         val dy = e.rawY - downY
                         when {
-                            dy > dp(60) -> animateOut(ctx, v)
-                            abs(dy) < dp(12) && e.eventTime - downTime < 350 -> animateOut(ctx, v)
-                            else -> v.animate().translationY(0f).setDuration(180).start()
+                            dy > dp(56) || (dy > dp(18) && velocityY > 900f) ->
+                                animateOut(ctx, v, velocityY)
+                            abs(dy) < dp(12) && e.eventTime - downTime < 350 ->
+                                animateOut(ctx, v)
+                            else -> {
+                                // v2.0.7: spring snap-back, layers
+                                // settle back in sequence
+                                v.animate().translationY(0f).alpha(1f)
+                                    .scaleX(1f).scaleY(1f).rotation(0f)
+                                    .setDuration(520)
+                                    .setInterpolator(Motion.spring).start()
+                                if (bgDrawable == null ||
+                                    bgDrawable is AnimatedImageDrawable)
+                                    bgView?.animate()?.translationY(0f)
+                                        ?.setDuration(520)
+                                        ?.setInterpolator(Motion.spring)?.start()
+                                barPanel.animate().translationY(0f)
+                                    .setDuration(460)
+                                    .setInterpolator(Motion.springSoft).start()
+                                pillWrap.animate().translationY(0f)
+                                    .setDuration(500)
+                                    .setInterpolator(Motion.springSoft).start()
+                            }
                         }
                         true
                     }
@@ -806,6 +1068,20 @@ object Popup {
                 }
             }
 
+            // v2.0.4 entrance choreography (Dayue: "多加点动画"):
+            // card rises on the iOS ease-out curve over ~600ms while
+            // the layers inside stagger in — illustration pops with
+            // a small elastic settle then floats, name/status rise,
+            // battery sweeps/counts up, control bar rises, Welcome
+            // pill lands last and gets a shimmer sweep; a glow pulse
+            // rings the card edge. Initial transforms are set BEFORE
+            // addView so there is no settled-card flash (v2.0.3).
+            root.alpha = 0f
+            root.translationY = dp(130).toFloat()
+            root.pivotX = cardW / 2f
+            root.pivotY = cardH.toFloat()
+            root.scaleX = 0.94f
+            root.scaleY = 0.94f
             try {
                 wm.addView(windowRoot, params)
             } catch (t: Throwable) {
@@ -813,27 +1089,154 @@ object Popup {
             }
             view = windowRoot
             showing = true
+            exitSink = false
             animatedBg?.start()
-
-            // entrance: springy morph (scale + rise + fade) in glass mode
-            root.alpha = 0f
-            root.translationY = dp(160).toFloat()
-            if (glass) {
-                root.pivotX = cardW / 2f
-                root.pivotY = cardH.toFloat()
-                root.scaleX = 0.94f
-                root.scaleY = 0.94f
-            }
+            // v2.0.7: spring landing — card rises, overshoots a
+            // touch, settles; alpha fades on its own quicker curve
+            // so the overshoot never washes the card out.
             root.animate()
-                .alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                .setDuration(500)
-                .setInterpolator(OvershootInterpolator(if (glass) 1.15f else 1.1f))
+                .translationY(0f).scaleX(1f).scaleY(1f)
+                .setDuration(720)
+                .setInterpolator(Motion.spring)
                 .start()
+            // (separate animator: View.animate() is one shared
+            // animator per view, a second call would retime the spring)
             ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 650
-                startDelay = 150
+                duration = 340
+                interpolator = Motion.easeOut
+                addUpdateListener { root.alpha = it.animatedValue as Float }
+                start()
+            }
+            glow.pulse(delayMs = 160, durationMs = 1000)
+            sparkles.burst(dp(52).toFloat(), dp(44).toFloat(), delayMs = 330)
+            // v2.0.7: background settles from a slight zoom, then
+            // breathes gently (GIFs too — scale only, decode untouched)
+            bgView?.let { bv ->
+                if (bgDrawable != null) {
+                    bv.scaleX = 1.13f; bv.scaleY = 1.13f
+                    bv.animate().scaleX(1.02f).scaleY(1.02f)
+                        .setDuration(950)
+                        .setInterpolator(Motion.easeOut)
+                        .withEndAction {
+                            if (view === windowRoot) {
+                                if (bgDrawable is AnimatedImageDrawable)
+                                    Motion.breatheLoop(bv, 1.02f, 1.045f,
+                                        periodMs = 6400)
+                                else Motion.kenBurns(bv)
+                            }
+                        }.start()
+                }
+            }
+            // layer stagger
+            illustrationView?.let { iv ->
+                Motion.popIn(iv, delayMs = 70, fromScale = 0.45f, durationMs = 560)
+                // breathing float once it has landed
+                Motion.floatLoop(iv, ampPx = dp(3).toFloat(),
+                    periodMs = 2400, startDelayMs = 700)
+                // v2.0.7: scale breathing composes with the float
+                Motion.breatheLoop(iv, 1f, 1.045f,
+                    periodMs = 3000, startDelayMs = 760)
+            }
+            Motion.riseIn(topCol, delayMs = 130, risePx = dp(16).toFloat())
+            statusDot?.let {
+                Motion.pulseLoop(it, minAlpha = 0.45f, maxScale = 1.45f,
+                    periodMs = 1000, startDelayMs = 650)
+            }
+            if (airPods == null) {
+                Motion.riseIn(batteryBlock, delayMs = 200,
+                    risePx = dp(12).toFloat())
+            }
+            Motion.riseIn(barPanel, delayMs = 260, risePx = dp(20).toFloat(),
+                durationMs = 560)
+            // v2.0.7: album cover breathes slowly while popup is up
+            npArtWrapRef?.let {
+                Motion.breatheLoop(it, 1f, 1.035f,
+                    periodMs = 3400, startDelayMs = 900)
+            }
+            Motion.riseIn(pillWrap, delayMs = 350, risePx = dp(14).toFloat())
+            welcomeReveal(pill, delayMs = 430)
+            pillShimmer.sweep(delayMs = 980, durationMs = 800, repeats = 2)
+            // battery sweep + count-up
+            shownBattery = if (battery in 0..100) 0f else -1f
+            if (airPods != null) {
+                val levels = listOf(airPods.left, airPods.right, airPods.case)
+                airRings?.forEachIndexed { i, r ->
+                    r.animateLevel(0f, levels[i],
+                        delayMs = 300L + i * 110L, durationMs = 800)
+                }
+                if (isLow(ctx, listOf(airPods.left, airPods.right)
+                        .filter { it in 0..100 }.minOrNull() ?: 100)) {
+                    Motion.pulseLoop(batteryBlock, minAlpha = 0.55f,
+                        periodMs = 900, startDelayMs = 1100)
+                }
+            } else if (battery in 0..100) {
+                batteryIcon?.animateLevel(0f, battery,
+                    delayMs = 240, durationMs = 780)
+                batteryCountAnim?.cancel()
+                batteryCountAnim = ValueAnimator.ofFloat(0f, battery.toFloat()).apply {
+                    duration = 780
+                    startDelay = 240
+                    interpolator = Motion.easeOut
+                    addUpdateListener {
+                        val v = it.animatedValue as Float
+                        shownBattery = v
+                        batteryLabel?.text =
+                            "${kotlin.math.round(v).toInt()}%"
+                    }
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(a: android.animation.Animator) {
+                            // v2.0.7: number lands with a tiny pop
+                            batteryLabel?.let { lab ->
+                                lab.animate().cancel()
+                                lab.scaleX = 1.18f; lab.scaleY = 1.18f
+                                lab.animate().scaleX(1f).scaleY(1f)
+                                    .setDuration(320)
+                                    .setInterpolator(Motion.pop).start()
+                            }
+                        }
+                    })
+                    start()
+                }
+                if (isLow(ctx, battery)) {
+                    Motion.pulseLoop(batteryBlock, minAlpha = 0.5f,
+                        periodMs = 850, startDelayMs = 1100)
+                }
+            }
+            // (background settle + breathe/Ken Burns starts above)
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 520
+                startDelay = 200
+                interpolator = Motion.easeOut
                 addUpdateListener { check?.progress = it.animatedValue as Float }
                 start()
+            }
+            // background cache miss: decode off-thread, fade in
+            if (bgFile != null && bgDrawable == null) {
+                val bv = bgView
+                val scrim = bgScrim
+                BgLoader.loadAsync(ctx, bgFile, cardW, cardH) { d ->
+                    if (d != null && view === windowRoot && bv != null) {
+                        bv.setImageDrawable(d)
+                        if (d is AnimatedImageDrawable) {
+                            animatedBg = d
+                            d.start()
+                        }
+                        bv.scaleX = 1.10f; bv.scaleY = 1.10f
+                        bv.animate().alpha(1f).scaleX(1.02f).scaleY(1.02f)
+                            .setDuration(850)
+                            .setInterpolator(Motion.easeOut)
+                            .withEndAction {
+                                if (view === windowRoot) {
+                                    if (d is AnimatedImageDrawable)
+                                        Motion.breatheLoop(bv, 1.02f, 1.045f,
+                                            periodMs = 6400)
+                                    else Motion.kenBurns(bv)
+                                }
+                            }.start()
+                        scrim?.animate()?.alpha(1f)?.setDuration(200)
+                            ?.setInterpolator(Motion.easeOut)?.start()
+                    }
+                }
             }
 
             // live now-playing updates while the popup is visible
@@ -842,8 +1245,7 @@ object Popup {
                     npController = controller
                     if (info != null) {
                         updateNp(info)
-                        playIcon.kind = if (info.playing) 2 else 1
-                        playIcon.invalidate()
+                        playIcon.setKindAnimated(if (info.playing) 2 else 1)
                     } // song ended: keep last track frozen, no empty row
                 }
                 npWatcher = watcher
@@ -870,8 +1272,25 @@ object Popup {
         if (address != null && currentAddress != null && address != currentAddress) return
         handler.post {
             ring?.level = battery
-            batteryIcon?.level = battery
-            batteryLabel?.text = batteryText(battery)
+            // v2.0.4: late battery reads sweep/count to the new
+            // value instead of snapping
+            val from = if (shownBattery >= 0f) shownBattery else 0f
+            batteryIcon?.animateLevel(from, battery, durationMs = 650)
+            if (airRings == null) {
+                batteryCountAnim?.cancel()
+                batteryCountAnim = ValueAnimator.ofFloat(from, battery.toFloat()).apply {
+                    duration = 650
+                    interpolator = Motion.easeOut
+                    addUpdateListener {
+                        val v = it.animatedValue as Float
+                        shownBattery = v
+                        batteryLabel?.text = "${kotlin.math.round(v).toInt()}%"
+                    }
+                    start()
+                }
+            } else {
+                batteryLabel?.text = batteryText(battery)
+            }
             val ctx = appCtx
             if (ctx != null && airRings == null) {
                 batteryLabel?.setTextColor(
@@ -889,7 +1308,11 @@ object Popup {
             val levels = listOf(data.left, data.right, data.case)
             val chargings = listOf(data.leftCharging, data.rightCharging, data.caseCharging)
             val names = listOf("左耳", "右耳", "盒")
-            airRings?.forEachIndexed { i, r -> if (levels[i] in 0..100) r.level = levels[i] }
+            airRings?.forEachIndexed { i, r ->
+                if (levels[i] in 0..100 && r.level != levels[i])
+                    r.animateLevel(r.displayLevel.coerceAtLeast(0f), levels[i],
+                        durationMs = 600)
+            }
             airLabels?.forEachIndexed { i, lab ->
                 lab.text = names[i] + if (chargings[i]) " ⚡" else ""
             }
@@ -912,13 +1335,76 @@ object Popup {
     private fun batteryText(battery: Int): String =
         if (battery in 0..100) "$battery%" else "电量未知"
 
-    private fun animateOut(context: Context, v: View) {
+    /**
+     * v2.0.7: Welcome text reveals letter by letter (alpha wave
+     * left to right) as the pill lands. Ends fully opaque; the
+     * animator is registered so popup removal cancels it.
+     */
+    private fun welcomeReveal(pill: TextView, delayMs: Long) {
+        val text = pill.text?.toString() ?: return
+        if (text.length < 2 || text.length > 28) return
+        val span = android.text.SpannableString(text)
+        fun applyWave(t: Float) {
+            for (i in text.indices) {
+                val local = ((t * (text.length + 3)) - i)
+                    .coerceIn(0f, 1f)
+                val a = (40 + 215 * local).toInt()
+                span.setSpan(
+                    android.text.style.ForegroundColorSpan(
+                        Color.argb(a, 255, 255, 255)),
+                    i, i + 1,
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            pill.text = span
+        }
+        applyWave(0f)
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 720
+            startDelay = delayMs
+            interpolator = Motion.easeOut
+            addUpdateListener { applyWave(it.animatedValue as Float) }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    pill.text = text
+                }
+                override fun onAnimationCancel(a: android.animation.Animator) {
+                    pill.text = text
+                }
+            })
+            start()
+        }
+        Motion.registerLoop(pill, anim)
+    }
+
+    private fun animateOut(context: Context, v: View, flingVelocity: Float = 0f) {
+        if (exitingView === v) return // already leaving; don't restart
+        exitingView = v
         dismissRunnable?.let { handler.removeCallbacks(it) }
         val windowView = view ?: v
-        v.animate().alpha(0f).translationY(v.height.toFloat() * 0.6f)
-            .scaleX(0.96f).scaleY(0.96f)
-            .setDuration(260)
-            .withEndAction { remove(context, windowView) }
+        // v2.0.3: cancel entrance/swipe animation first so exit
+        // starts from the current transform (no jump), then a
+        // shorter ease-in exit (210ms, was 260ms default curve).
+        v.animate().cancel()
+        // v2.0.4: disconnect card exits with a slight sink+tilt;
+        // connect card keeps the decisive ease-in drop
+        // v2.0.7: a hard fling exits faster and travels further,
+        // so the card leaves at the speed the finger gave it
+        val flingF = (flingVelocity / 2600f).coerceIn(0f, 1f)
+        v.animate().alpha(0f)
+            .translationY(max(v.translationY,
+                v.height.toFloat() *
+                    (if (exitSink) 0.75f else 0.55f + 0.35f * flingF)))
+            .scaleX(if (exitSink) 0.94f else 0.97f)
+            .scaleY(if (exitSink) 0.94f else 0.97f)
+            .rotation(if (exitSink) -1.6f else v.rotation - 0.7f)
+            .setDuration(
+                if (exitSink) 320
+                else (260 - 110 * flingF).toLong().coerceAtLeast(140))
+            .setInterpolator(Motion.easeIn)
+            .withEndAction {
+                if (exitingView === v) exitingView = null
+                remove(context, windowView)
+            }
             .start()
     }
 
@@ -951,10 +1437,23 @@ object Popup {
                     intArrayOf(Color.parseColor("#3A3A4A"), Color.parseColor("#55556B"))
                 ).apply { cornerRadius = dp(24).toFloat() }
             }
-            root.addView(TextView(ctx).apply {
+            // v2.0.4: grayed headphone that sinks as the card settles
+            val discIcon = DeviceIllustrationView(ctx, DeviceType.OVER_EAR).apply {
+                val cm = android.graphics.ColorMatrix().apply { setSaturation(0f) }
+                // grayscale via layer paint on the whole illustration
+                setLayerType(View.LAYER_TYPE_HARDWARE,
+                    android.graphics.Paint().apply {
+                        colorFilter = android.graphics.ColorMatrixColorFilter(cm)
+                    })
+                alpha = 0.75f
+            }
+            root.addView(discIcon, LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                rightMargin = dp(12) })
+            val discX = TextView(ctx).apply {
                 text = "✕"; textSize = 18f; setTextColor(Color.parseColor("#FF8A8A"))
                 typeface = Typeface.DEFAULT_BOLD
-            })
+            }
+            root.addView(discX)
             val col = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), 0, 0, 0)
@@ -983,16 +1482,34 @@ object Popup {
                 y = dp(16)
             }
             root.setOnClickListener { animateOut(ctx, root) }
+            // v2.0.3: initial transform before addView, iOS curve
+            root.alpha = 0f
+            root.translationY = dp(64).toFloat()
+            root.scaleX = 0.97f
+            root.scaleY = 0.97f
             try { wm.addView(root, params) } catch (t: Throwable) { return@post }
             view = root
             showing = true
             currentAddress = null
-            root.alpha = 0f
-            root.translationY = dp(80).toFloat()
-            if (glass) { root.scaleX = 0.96f; root.scaleY = 0.96f }
-            root.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
-                .setDuration(380)
-                .setInterpolator(OvershootInterpolator(if (glass) 1.15f else 1.0f)).start()
+            exitSink = true
+            // v2.0.7: soft-spring settle + text layers stagger in
+            root.animate().translationY(0f).scaleX(1f).scaleY(1f)
+                .setDuration(560)
+                .setInterpolator(Motion.springSoft).start()
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 300
+                interpolator = Motion.easeOut
+                addUpdateListener { root.alpha = it.animatedValue as Float }
+                start()
+            }
+            Motion.popIn(discX, delayMs = 140, fromScale = 0.3f, durationMs = 460)
+            for (i in 0 until col.childCount) {
+                Motion.riseIn(col.getChildAt(i), delayMs = 120L + i * 90L,
+                    risePx = dp(10).toFloat(), durationMs = 460)
+            }
+            discIcon.animate().translationY(dp(5).toFloat()).alpha(0.5f)
+                .setStartDelay(420).setDuration(700)
+                .setInterpolator(Motion.easeOut).start()
             dismissRunnable?.let { handler.removeCallbacks(it) }
             dismissRunnable = Runnable { view?.let { animateOut(ctx, it) } }
             handler.postDelayed(dismissRunnable!!, 2500)
@@ -1000,6 +1517,11 @@ object Popup {
     }
 
     private fun remove(context: Context, v: View) {
+        // v2.0.4: stop every looping/choreography animator in the
+        // tree (float, pulse, ken burns, equalizer via detach)
+        Motion.cancelTree(v)
+        batteryCountAnim?.cancel()
+        batteryCountAnim = null
         volReceiver?.let {
             try { context.applicationContext.unregisterReceiver(it) }
             catch (t: Throwable) { /* already gone */ }
@@ -1016,6 +1538,7 @@ object Popup {
                 .getSystemService(Context.WINDOW_SERVICE) as WindowManager
             wm.removeView(v)
         } catch (t: Throwable) { /* already removed */ }
+        if (exitingView != null && view === v) exitingView = null
         if (view === v) {
             view = null
             ring = null
@@ -1031,6 +1554,37 @@ object Popup {
 
 /** Loads the user-chosen popup background (GIF/image) from app-private storage. */
 object BgLoader {
+    // v2.0.3: small drawable cache + background decode thread.
+    // Key includes file mtime/length and target size, so a replaced
+    // background or a different card size never serves stale art.
+    // Animated drawables are cached per size, so the popup instance
+    // and the settings-preview instance stay independent.
+    private val cache = object : LinkedHashMap<String, Drawable>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Drawable>) =
+            size > 8
+    }
+    private val decodeExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "fitpop-bg-decode").apply { isDaemon = true }
+    }
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun cacheKey(file: File, targetW: Int, targetH: Int) =
+        "${file.absolutePath}|${file.lastModified()}|${file.length()}|${targetW}x$targetH"
+
+    fun cached(context: Context, file: File, targetW: Int, targetH: Int): Drawable? =
+        synchronized(cache) { cache[cacheKey(file, targetW, targetH)] }
+
+    /** Decode on a background thread; [cb] runs on the main thread. */
+    fun loadAsync(context: Context, file: File, targetW: Int, targetH: Int,
+                  cb: (Drawable?) -> Unit) {
+        cached(context, file, targetW, targetH)?.let { cb(it); return }
+        val appCtx = context.applicationContext
+        decodeExecutor.execute {
+            val d = loadFile(appCtx, file, targetW, targetH)
+            mainHandler.post { cb(d) }
+        }
+    }
+
     /**
      * Decode scaled to COVER the target card size (aspect preserved),
      * so ImageView CENTER_CROP fills the fixed card exactly with no
@@ -1059,16 +1613,18 @@ object BgLoader {
     fun loadFile(context: Context, file: File, targetW: Int = 1080, targetH: Int = 1134): Drawable? {
         val path = file.absolutePath
         if (!file.exists() || file.length() == 0L) return null
-        return try {
+        cached(context, file, targetW, targetH)?.let { return it }
+        val decoded = try {
             if (Build.VERSION.SDK_INT >= 28) {
                 val source = ImageDecoder.createSource(file)
                 ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
                     val iw = info.size.width.coerceAtLeast(1)
                     val ih = info.size.height.coerceAtLeast(1)
-                    // scale so decoded image covers the card on both axes;
-                    // cap at 2x card size to bound memory for huge GIFs
+                    // scale so decoded image covers the card on both
+                    // axes; v2.0.3 cap at 1x card size (was 2x = 4x
+                    // the pixels to decode/upload per GIF frame)
                     var scale = max(targetW.toFloat() / iw, targetH.toFloat() / ih)
-                    val maxDim = max(targetW, targetH) * 2f
+                    val maxDim = max(targetW, targetH).toFloat()
                     if (max(iw, ih) * scale > maxDim) scale = maxDim / max(iw, ih)
                     decoder.setTargetSize(
                         (iw * scale).toInt().coerceAtLeast(1),
@@ -1090,5 +1646,9 @@ object BgLoader {
         } catch (e: OutOfMemoryError) {
             null
         }
+        if (decoded != null) {
+            synchronized(cache) { cache[cacheKey(file, targetW, targetH)] = decoded }
+        }
+        return decoded
     }
 }

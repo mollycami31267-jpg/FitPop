@@ -45,8 +45,8 @@ sed 's|<manifest |<manifest package="com.dayue.earbudpopup" |' \
   --java "$WORK/gen" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 22 \
-  --version-name 2.0.2 \
+  --version-code 28 \
+  --version-name 2.0.8 \
   "$WORK/compiled/app.zip"
 
 find "$WORK/gen" -name 'R.java' > "$WORK/r-sources.txt"

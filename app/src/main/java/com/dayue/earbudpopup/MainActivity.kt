@@ -2,6 +2,7 @@ package com.dayue.earbudpopup
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -65,11 +66,65 @@ class MainActivity : Activity() {
             npHandler.postDelayed(this, 1000)
         }
     }
+    private var lastBgKey: String? = null
+    private var hideRecentsHint: TextView? = null
+    private var userLeftHint = false
+    private var bgGeneration = 0
+    private var previewAnimated: AnimatedImageDrawable? = null
     private val chipUpdaters = mutableListOf<() -> Unit>()
     private val switchUpdaters = mutableListOf<() -> Unit>()
 
+    /**
+     * v2.0.5: apply the "hide from recents" setting to this app's
+     * task. Dynamic via AppTask (not manifest excludeFromRecents)
+     * so the switch can restore visibility. Only affects the
+     * recents list — launcher icon, popup overlay, foreground
+     * service and Bluetooth listening are untouched.
+     */
+    private fun applyExcludeFromRecents() {
+        try {
+            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+            val hide = Prefs.hideFromRecents(this)
+            am.appTasks.forEach { it.setExcludeFromRecents(hide) }
+        } catch (t: Throwable) { /* some OEM ROMs may reject; keep app usable */ }
+        updateHideRecentsHint()
+    }
+
+    private fun updateHideRecentsHint() {
+        val hint = hideRecentsHint ?: return
+        hint.text = if (Prefs.hideFromRecents(this))
+            "当前：隐藏已开启。离开主界面后会自动移除任务卡片，可从桌面图标打开。弹窗和后台监听不受影响。"
+        else
+            "当前：隐藏未开启。开启后将退出主界面，之后不会出现在最近任务列表，可从桌面图标打开。弹窗和后台监听不受影响。"
+    }
+
+    /**
+     * v2.0.6: setExcludeFromRecents alone does not refresh the
+     * recents list on Honor/Huawei MagicOS for an existing task
+     * (verified on device: card stayed). So when hiding is on and
+     * the user leaves (Home / recents gesture), finish and remove
+     * the task outright. PopupService is an independent foreground
+     * service, so popup overlay and Bluetooth listening keep
+     * running. Reopening from the launcher icon recreates the
+     * activity; leaving again removes it again.
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        userLeftHint = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (userLeftHint && !isChangingConfigurations && !isFinishing &&
+            Prefs.hideFromRecents(this)) {
+            finishAndRemoveTask()
+        }
+        userLeftHint = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyExcludeFromRecents()
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         val glass = Prefs.liquidGlass(this)
@@ -86,21 +141,23 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(if (glass) 44 else 36), dp(24), dp(if (glass) 10 else 22))
             if (!glass) background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Palette.INDIGO, Palette.VIOLET)
+                intArrayOf(Color.parseColor("#1E0F4D"), Palette.VIOLET_DEEP,
+                    Color.parseColor("#9D7BFF"))
             )
         }
-        header.addView(ImageView(this).apply {
+        val headerIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher_art)
             scaleType = ImageView.ScaleType.CENTER_CROP
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
-                    o.setRoundRect(0, 0, v.width, v.height, dp(26).toFloat())
+                    o.setRoundRect(0, 0, v.width, v.height, dp(28).toFloat())
                 }
             }
-            elevation = dp(6).toFloat()
+            elevation = dp(10).toFloat()
             contentDescription = "FitPop"
-        }, LinearLayout.LayoutParams(dp(104), dp(104)).apply {
+        }
+        header.addView(headerIcon, LinearLayout.LayoutParams(dp(104), dp(104)).apply {
             bottomMargin = dp(14)
         })
         header.addView(TextView(this).apply {
@@ -131,13 +188,14 @@ class MainActivity : Activity() {
 
         fun card(): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-            background = if (glass) Glass.drawable(this@MainActivity, 20, GlassVariant.LIGHT)
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            background = if (glass) Glass.drawable(this@MainActivity, 24, GlassVariant.LIGHT)
             else GradientDrawable().apply {
                 setColor(Color.WHITE)
-                cornerRadius = dp(22).toFloat()
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), Color.parseColor("#E7E1F7"))
             }
-            elevation = dp(if (glass) 2 else 3).toFloat()
+            elevation = dp(if (glass) 2 else 2).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -146,6 +204,15 @@ class MainActivity : Activity() {
         fun title(t: String) = TextView(this).apply {
             text = t
             textSize = 16f
+            letterSpacing = 0.01f
+            compoundDrawablePadding = dp(8)
+            setCompoundDrawablesWithIntrinsicBounds(
+                GradientDrawable().apply {
+                    cornerRadius = dp(2).toFloat()
+                    setColors(intArrayOf(Palette.VIOLET_DEEP, Palette.PINK))
+                    orientation = GradientDrawable.Orientation.TOP_BOTTOM
+                    setSize(dp(4), dp(16))
+                }, null, null, null)
             setTextColor(if (glass) Palette.INK2 else Palette.INK)
             typeface = if (glass) Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 else Typeface.DEFAULT_BOLD
@@ -155,7 +222,7 @@ class MainActivity : Activity() {
             text = t
             textSize = 14f
             setTextColor(if (glass) Palette.SECONDARY else Palette.MUTED)
-            setLineSpacing(0f, 1.25f)
+            setLineSpacing(0f, 1.32f)
         }
         fun primaryButton(t: String, onClick: () -> Unit) = Button(this).apply {
             text = t
@@ -167,9 +234,10 @@ class MainActivity : Activity() {
                 GlassVariant.TINTED, Palette.ACCENT)
             else GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Palette.VIOLET, Palette.PINK)
+                intArrayOf(Palette.VIOLET_DEEP, Palette.VIOLET, Palette.PINK)
             ).apply { cornerRadius = dp(16).toFloat() }
-            if (glass) Glass.pressMorph(this)
+            elevation = dp(4).toFloat()
+            Glass.pressMorph(this)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
             ).apply { topMargin = dp(10) }
@@ -182,10 +250,11 @@ class MainActivity : Activity() {
             isAllCaps = false
             background = if (glass) Glass.drawable(this@MainActivity, 12, GlassVariant.LIGHT)
             else GradientDrawable().apply {
-                setColor(Color.parseColor("#ECE8FF"))
+                setColor(Color.parseColor("#F1EDFF"))
                 cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#DDD2FF"))
             }
-            if (glass) Glass.pressMorph(this)
+            Glass.pressMorph(this)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
             ).apply { topMargin = dp(8) }
@@ -207,21 +276,64 @@ class MainActivity : Activity() {
                 setPadding(0, dp(6), 0, 0)
             }
             val chips = mutableListOf<Pair<T, TextView>>()
-            fun restyle() {
+            // v2.0.4: sliding selection pill behind the chips — the
+            // highlight glides to the tapped chip instead of the
+            // background teleporting between them.
+            val indicator = android.view.View(this).apply {
+                background = if (glass) Glass.drawable(this@MainActivity, 18,
+                    GlassVariant.TINTED, Palette.ACCENT)
+                else GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Palette.VIOLET)
+                }
+            }
+            val rowWrap = FrameLayout(this)
+            var indicatorPlaced = false
+            fun moveIndicator(chip: TextView, animate: Boolean) {
+                chip.post {
+                    val targetX = chip.left.toFloat()
+                    val targetW = chip.width
+                    if (targetW <= 0) return@post
+                    val lp = indicator.layoutParams as? FrameLayout.LayoutParams
+                        ?: FrameLayout.LayoutParams(targetW, chip.height)
+                    if (!animate || !indicatorPlaced) {
+                        lp.width = targetW; lp.height = chip.height
+                        indicator.layoutParams = lp
+                        indicator.translationX = targetX
+                        indicatorPlaced = true
+                    } else {
+                        val fromX = indicator.translationX
+                        val fromW = lp.width
+                        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                            duration = 340
+                            interpolator = Motion.popSoft
+                            addUpdateListener {
+                                val t = it.animatedValue as Float
+                                indicator.translationX = fromX + (targetX - fromX) * t
+                                lp.width = (fromW + (targetW - fromW) * t).toInt()
+                                lp.height = chip.height
+                                indicator.layoutParams = lp
+                            }
+                            start()
+                        }
+                    }
+                }
+            }
+            fun restyle(animate: Boolean = false) {
                 val cur = get()
                 for ((v, chip) in chips) {
                     val sel = v == cur
                     chip.setTextColor(if (sel) Color.WHITE
                         else if (glass) Palette.INK2 else Palette.VIOLET)
                     chip.background = if (glass) {
-                        if (sel) Glass.drawable(this@MainActivity, 18,
-                            GlassVariant.TINTED, Palette.ACCENT)
+                        if (sel) null
                         else Glass.drawable(this@MainActivity, 18, GlassVariant.LIGHT)
-                    } else GradientDrawable().apply {
+                    } else if (sel) null else GradientDrawable().apply {
                         cornerRadius = dp(18).toFloat()
-                        if (sel) setColor(Palette.VIOLET)
-                        else setColor(Color.parseColor("#ECE8FF"))
+                        setColor(Color.parseColor("#F1EDFF"))
+                        setStroke(dp(1), Color.parseColor("#DDD2FF"))
                     }
+                    if (sel) moveIndicator(chip, animate)
                 }
             }
             for ((text, value) in options) {
@@ -232,7 +344,7 @@ class MainActivity : Activity() {
                     setPadding(dp(12), dp(7), dp(12), dp(7))
                     isClickable = true
                     if (glass) Glass.pressMorph(this)
-                    setOnClickListener { set(value); restyle() }
+                    setOnClickListener { set(value); restyle(animate = true) }
                 }
                 chips.add(value to chip)
                 row.addView(chip, LinearLayout.LayoutParams(
@@ -240,10 +352,14 @@ class MainActivity : Activity() {
                     LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(8) })
             }
             chipUpdaters.add { restyle() }
+            rowWrap.addView(indicator, FrameLayout.LayoutParams(0, 0))
+            rowWrap.addView(row, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT))
             restyle()
             wrap.addView(android.widget.HorizontalScrollView(this).apply {
                 isHorizontalScrollBarEnabled = false
-                addView(row)
+                addView(rowWrap)
             })
             return wrap
         }
@@ -257,8 +373,21 @@ class MainActivity : Activity() {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             val sw = Switch(this).apply {
                 isChecked = get()
-                if (glass) tintGlassSwitch(this)
-                setOnCheckedChangeListener { _, checked -> set(checked) }
+                tintGlassSwitch(this)
+                setOnCheckedChangeListener { v, checked ->
+                    set(checked)
+                    // v2.0.4: elastic pop on toggle
+                    // v2.0.7: + spring settle and a label nudge
+                    v.animate().cancel()
+                    v.scaleX = 0.82f; v.scaleY = 0.82f
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(460)
+                        .setInterpolator(Motion.spring).start()
+                    val label = row.getChildAt(0)
+                    label.animate().cancel()
+                    label.translationX = if (checked) dp(5).toFloat() else -dp(3).toFloat()
+                    label.animate().translationX(0f).setDuration(440)
+                        .setInterpolator(Motion.springSoft).start()
+                }
             }
             switchUpdaters.add { if (sw.isChecked != get()) sw.isChecked = get() }
             row.addView(sw)
@@ -279,8 +408,12 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         enableSwitch = Switch(this).apply {
             isChecked = Prefs.enabled(this@MainActivity)
-            if (glass) tintGlassSwitch(this)
-            setOnCheckedChangeListener { _, checked ->
+            tintGlassSwitch(this)
+            setOnCheckedChangeListener { v, checked ->
+                v.animate().cancel()
+                v.scaleX = 0.82f; v.scaleY = 0.82f
+                v.animate().scaleX(1f).scaleY(1f).setDuration(380)
+                    .setInterpolator(Motion.pop).start()
                 Prefs.setEnabled(this@MainActivity, checked)
                 if (checked) {
                     PopupService.start(this@MainActivity)
@@ -634,8 +767,9 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = if (glass) Glass.drawable(this@MainActivity, 14, GlassVariant.LIGHT)
             else GradientDrawable().apply {
-                setColor(Color.parseColor("#F2F0FA"))
+                setColor(Color.parseColor("#F7F5FD"))
                 cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.parseColor("#E3DBF8"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -660,8 +794,9 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = if (glass) Glass.drawable(this@MainActivity, 14, GlassVariant.LIGHT)
             else GradientDrawable().apply {
-                setColor(Color.parseColor("#F2F0FA"))
+                setColor(Color.parseColor("#F7F5FD"))
                 cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.parseColor("#E3DBF8"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -697,6 +832,24 @@ class MainActivity : Activity() {
             { Prefs.vibrate(this) }) { Prefs.setVibrate(this, it) })
         customCard.addView(switchRow("断开连接时小卡片提示",
             { Prefs.disconnectFeedback(this) }) { Prefs.setDisconnectFeedback(this, it) })
+        customCard.addView(switchRow("在最近任务中隐藏",
+            { Prefs.hideFromRecents(this) }) { v ->
+            Prefs.setHideFromRecents(this, v)
+            applyExcludeFromRecents()
+            if (v) {
+                toast("已开启隐藏，正在退出主界面，之后最近任务里就没有 FitPop 了")
+                // Existing task card won't refresh on some ROMs;
+                // remove the task now so it disappears immediately.
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (Prefs.hideFromRecents(this) && !isFinishing) finishAndRemoveTask()
+                }, 800)
+            } else {
+                toast("已恢复，最近任务里会显示 FitPop")
+            }
+        })
+        hideRecentsHint = bodyText("")
+        customCard.addView(hideRecentsHint)
+        updateHideRecentsHint()
         customCard.addView(chipRow("低电量提醒（低于此电量通知）",
             listOf("关" to 0, "10%" to 10, "20%" to 20, "30%" to 30),
             { Prefs.lowBattThreshold(this) }) { Prefs.setLowBattThreshold(this, it) })
@@ -724,7 +877,7 @@ class MainActivity : Activity() {
         body.addView(devCard)
 
         body.addView(TextView(this).apply {
-            text = "FitPop · 版本 2.0.2 · 通用耳机助手"
+            text = "FitPop · 版本 2.0.8 · 通用耳机助手"
             textSize = 12f
             letterSpacing = 0.03f
             setTextColor(if (glass) Palette.SECONDARY else Palette.MUTED)
@@ -732,7 +885,17 @@ class MainActivity : Activity() {
             setPadding(0, dp(10), 0, dp(6))
         })
 
-        root.addView(ScrollView(this).apply { addView(body) })
+        val scroller = ScrollView(this).apply { addView(body) }
+        // v2.0.4: header parallax — icon/title drift slower than the
+        // cards and fade as you scroll into the settings
+        scroller.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            val f = (scrollY / dp(220).toFloat()).coerceIn(0f, 1f)
+            header.translationY = scrollY * 0.35f
+            header.alpha = 1f - 0.55f * f
+            val hs = 1f - 0.12f * f
+            headerIcon.scaleX = hs; headerIcon.scaleY = hs
+        }
+        root.addView(scroller)
         if (glass) {
             val frame = FrameLayout(this)
             frame.addView(CalmBackdropView(this), FrameLayout.LayoutParams(
@@ -744,6 +907,23 @@ class MainActivity : Activity() {
             setContentView(frame)
         } else {
             setContentView(root)
+        }
+
+        // v2.0.4: choreographed page entrance — icon pops in with
+        // an elastic settle and keeps breathing, header text rises,
+        // then every card staggers up in sequence
+        Motion.popIn(headerIcon, delayMs = 60, fromScale = 0.55f,
+            durationMs = 620)
+        Motion.floatLoop(headerIcon, ampPx = dp(4).toFloat(),
+            periodMs = 2800, startDelayMs = 760)
+        for (i in 1 until header.childCount) {
+            Motion.riseIn(header.getChildAt(i), delayMs = 160L + i * 90L,
+                risePx = dp(18).toFloat(), durationMs = 560)
+        }
+        for (i in 0 until body.childCount) {
+            Motion.riseIn(body.getChildAt(i),
+                delayMs = 220L + i * 85L,
+                risePx = dp(38).toFloat(), durationMs = 600)
         }
 
         if (Prefs.enabled(this)) PopupService.start(this)
@@ -762,6 +942,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        applyExcludeFromRecents()
+        previewAnimated?.start()
         refresh()
         refreshCurrentDeviceUi()
         if (npWatcher == null) {
@@ -774,6 +956,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        previewAnimated?.stop()
         npHandler.removeCallbacks(npTicker)
         npWatcher?.stop()
         npWatcher = null
@@ -826,17 +1009,48 @@ class MainActivity : Activity() {
             mini.visibility = android.view.View.GONE
             return
         }
-        mini.visibility = android.view.View.VISIBLE
-        npArt?.setImageBitmap(info.art)
-        if (npTitle?.text?.toString() != info.title) npTitle?.text = info.title
-        npArtist?.text = info.artist.ifBlank { "未知歌手" } +
+        if (mini.visibility != android.view.View.VISIBLE) {
+            mini.visibility = android.view.View.VISIBLE
+            // v2.0.4: mini player rises in instead of popping
+            val d = resources.displayMetrics.density
+            Motion.riseIn(mini, delayMs = 0, risePx = 18f * d, durationMs = 480)
+        }
+        // v2.0.3: per-second tick only touches changed views
+        if (npArt?.tag !== info.art) {
+            val hadArt = npArt?.tag != null
+            npArt?.tag = info.art
+            npArt?.setImageBitmap(info.art)
+            if (hadArt) {
+                // v2.0.4: cover crossfade+scale on track change
+                npArt?.animate()?.cancel()
+                npArt?.alpha = 0.15f
+                npArt?.scaleX = 0.9f; npArt?.scaleY = 0.9f
+                npArt?.animate()?.alpha(1f)?.scaleX(1f)?.scaleY(1f)
+                    ?.setDuration(420)?.setInterpolator(Motion.popSoft)?.start()
+            }
+        }
+        if (npTitle?.text?.toString() != info.title) {
+            val hadTitle = !npTitle?.text.isNullOrEmpty()
+            npTitle?.text = info.title
+            if (hadTitle) {
+                val d = resources.displayMetrics.density
+                npTitle?.animate()?.cancel()
+                npTitle?.alpha = 0f
+                npTitle?.translationX = 20f * d
+                npTitle?.animate()?.alpha(1f)?.translationX(0f)
+                    ?.setDuration(420)?.setInterpolator(Motion.easeOut)?.start()
+            }
+        }
+        val artistLine = info.artist.ifBlank { "未知歌手" } +
             if (info.durationMs > 0)
                 " · ${NowPlaying.fmtTime(info.positionMs)} / ${NowPlaying.fmtTime(info.durationMs)}"
             else ""
-        npProgress?.fraction = if (info.durationMs > 0 && info.positionMs >= 0)
-            info.positionMs.toFloat() / info.durationMs else 0f
-        npPlayIcon?.kind = if (info.playing) 2 else 1
-        npPlayIcon?.invalidate()
+        if (npArtist?.text?.toString() != artistLine) npArtist?.text = artistLine
+        npProgress?.animateTo(
+            if (info.durationMs > 0 && info.positionMs >= 0)
+                info.positionMs.toFloat() / info.durationMs else 0f,
+            info.playing)
+        npPlayIcon?.setKindAnimated(if (info.playing) 2 else 1)
     }
 
     private fun refresh() {
@@ -897,24 +1111,59 @@ class MainActivity : Activity() {
     private fun refreshBgPreview() {
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
-        val drawable = BgLoader.load(this)
-        if (drawable != null) {
-            bgPreview.setImageDrawable(drawable)
-            if (drawable is AnimatedImageDrawable) drawable.start()
+        val lib = Prefs.bgLibrary(this)
+        val selected = Prefs.bgPath(this)
+        // v2.0.3: refresh() runs on every onResume; if nothing about
+        // the background changed, skip the whole preview rebuild
+        // (it used to re-decode the preview GIF + every thumbnail
+        // synchronously on the main thread each time).
+        val key = buildString {
+            append(selected).append('|').append(Prefs.bgRandom(this@MainActivity))
+            append('|').append(Prefs.theme(this@MainActivity))
+            for (f in lib) append('|').append(f.absolutePath)
+                .append(':').append(f.lastModified()).append(':').append(f.length())
+        }
+        if (key == lastBgKey) return
+        lastBgKey = key
+        val gen = ++bgGeneration
+
+        val previewW = resources.displayMetrics.widthPixels - dp(64)
+        val previewH = (previewW * 0.72f).toInt()
+        val file = BgLoader.pickFile(this)
+        if (file != null) {
             bgStatus.text = if (Prefs.bgRandom(this))
                 "随机模式：每次弹窗从背景库里随机选一张（预览为其中一张）。"
             else "当前使用自定义背景，弹窗和测试弹窗都会显示它。"
+            // decode at preview size (was full 1080x1134) off-thread
+            BgLoader.loadAsync(this, file, previewW, previewH) { drawable ->
+                if (gen != bgGeneration) return@loadAsync
+                if (drawable != null) {
+                    previewAnimated?.stop()
+                    val hadImage = bgPreview.drawable != null
+                    bgPreview.setImageDrawable(drawable)
+                    previewAnimated = drawable as? AnimatedImageDrawable
+                    previewAnimated?.start()
+                    if (hadImage) {
+                        // v2.0.4: preview crossfades with a gentle zoom
+                        bgPreview.animate().cancel()
+                        bgPreview.alpha = 0.25f
+                        bgPreview.scaleX = 1.05f; bgPreview.scaleY = 1.05f
+                        bgPreview.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                            .setDuration(460).setInterpolator(Motion.easeOut).start()
+                    }
+                }
+            }
         } else {
+            previewAnimated?.stop()
+            previewAnimated = null
             bgPreview.setImageDrawable(null)
             bgPreview.background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR, Themes.colors(Prefs.theme(this))
             ).apply { cornerRadius = dp(18).toFloat() }
             bgStatus.text = "当前是默认主题渐变背景。可以添加 GIF 动图或图片做弹窗背景。"
         }
-        // library grid
+        // library grid (thumbnails decode async into placeholders)
         bgGrid.removeAllViews()
-        val lib = Prefs.bgLibrary(this)
-        val selected = Prefs.bgPath(this)
         val cellW = (resources.displayMetrics.widthPixels - dp(72)) / 3
         for (file in lib) {
             val cell = FrameLayout(this).apply {
@@ -948,11 +1197,32 @@ class MainActivity : Activity() {
             }
             val thumb = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER_CROP
-                setImageDrawable(BgLoader.loadFile(this@MainActivity, file, 360, 378))
+                alpha = 0f
             }
             cell.addView(thumb, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            BgLoader.loadAsync(this, file, cellW, (cellW * 0.72f).toInt()) { d ->
+                if (gen == bgGeneration && d != null) {
+                    thumb.setImageDrawable(d)
+                    thumb.animate().alpha(1f).setDuration(180)
+                        .setInterpolator(Motion.easeOut).start()
+                }
+            }
             if (file.absolutePath == selected && !Prefs.bgRandom(this)) {
+                // v2.0.4: selected cell pops in with an accent ring
+                val ring = android.view.View(this).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(14).toFloat()
+                        setColor(Color.TRANSPARENT)
+                        setStroke(dp(3), Palette.ACCENT)
+                    }
+                }
+                cell.addView(ring, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT))
+                cell.scaleX = 0.92f; cell.scaleY = 0.92f
+                cell.animate().scaleX(1.02f).scaleY(1.02f)
+                    .setDuration(420).setInterpolator(Motion.pop).start()
                 val badge = TextView(this).apply {
                     text = "使用中"
                     textSize = 11f
@@ -971,6 +1241,8 @@ class MainActivity : Activity() {
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
                 ).apply { bottomMargin = dp(6) })
+                Motion.popIn(badge, delayMs = 120, fromScale = 0.4f,
+                    durationMs = 420)
             }
             bgGrid.addView(cell)
         }

@@ -143,6 +143,12 @@ object Prefs {
     fun setNowPlaying(context: Context, v: Boolean) =
         sp(context).edit().putBoolean("now_playing", v).apply()
 
+    /** Hide the app task from the recents list (v2.0.5); default off. */
+    fun hideFromRecents(context: Context): Boolean =
+        sp(context).getBoolean("hide_from_recents", false)
+    fun setHideFromRecents(context: Context, v: Boolean) =
+        sp(context).edit().putBoolean("hide_from_recents", v).apply()
+
     // ---- custom device name (v1.3.3) ----
     // Per-device mapping keyed by Bluetooth address, plus a global
     // fallback. Empty/absent = real device name (prettified).

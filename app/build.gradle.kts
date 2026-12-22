@@ -11,8 +11,8 @@ android {
         applicationId = "com.dayue.earbudpopup"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "2.0.2"
+        versionCode = 28
+        versionName = "2.0.8"
     }
 
     buildTypes {
