@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">FitPop</string>
     <string name="app_subtitle">通用耳机助手</string>
+    <string name="island_accessibility_label">FitPop · 灵动岛高图层</string>
+    <string name="island_accessibility_description">只用来把 FitPop 灵动岛胶囊画到状态栏上层，避免状态栏图标遮挡胶囊。不读取屏幕内容，不代替点击，不收集或上传任何数据。不开启也能用灵动岛，只是胶囊会被状态栏图标压住。</string>
 </resources>

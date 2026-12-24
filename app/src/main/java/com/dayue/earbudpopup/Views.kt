@@ -97,22 +97,53 @@ class BatteryRingView(context: Context) : View(context) {
         sweepAnim = android.animation.ValueAnimator.ofFloat(from, to.toFloat()).apply {
             duration = durationMs
             startDelay = delayMs
-            interpolator = Motion.easeOut
+            interpolator = Motion.springSoft
             addUpdateListener { displayLevel = it.animatedValue as Float }
             start()
         }
     }
 
+    /** v2.0.15: hard-stop halo during island snapshot morph;
+     *  onDraw restarts it when the card is visible again. */
+    fun stopHalo() {
+        haloAnim?.cancel(); haloAnim = null
+    }
+
     override fun onDetachedFromWindow() {
         sweepAnim?.cancel(); sweepAnim = null
+        haloAnim?.cancel(); haloAnim = null
         super.onDetachedFromWindow()
     }
 
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val arcRect = RectF()
+    // v2.0.9: near-full rings breathe a soft green halo
+    private var haloPhase = 0f
+    private var haloAnim: android.animation.ValueAnimator? = null
+
+    private fun ensureHalo() {
+        if (haloAnim != null || level < 95) return
+        haloAnim = android.animation.ValueAnimator.ofFloat(
+            0f, (Math.PI * 2).toFloat()).apply {
+            duration = 2200
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                haloPhase = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ensureHalo()
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        ensureHalo()
         val s = min(width, height).toFloat()
         val cx = width / 2f
         val cy = height / 2f
@@ -130,7 +161,26 @@ class BatteryRingView(context: Context) : View(context) {
                 else -> Palette.GREEN
             }
             val shown = displayLevel.coerceIn(0f, 100f)
+            if (level >= 95) {
+                val breathe = 0.5f + 0.5f * kotlin.math.sin(haloPhase)
+                p.color = Color.argb((40 + 55 * breathe).toInt(), 80, 255, 160)
+                p.strokeWidth = s * (0.13f + 0.035f * breathe)
+                canvas.drawArc(rect, -90f, 360f * shown / 100f, false, p)
+                p.color = Palette.GREEN
+                p.strokeWidth = s * 0.09f
+            }
             canvas.drawArc(rect, -90f, 360f * shown / 100f, false, p)
+            // v2.0.9: bright tip dot rides the sweep head
+            if (shown > 1f && shown < 99.5f) {
+                val ang = Math.toRadians((-90f + 360f * shown / 100f).toDouble())
+                p.style = Paint.Style.FILL
+                p.color = Color.WHITE
+                canvas.drawCircle(
+                    cx + (r * kotlin.math.cos(ang)).toFloat(),
+                    cy + (r * kotlin.math.sin(ang)).toFloat(),
+                    s * 0.045f, p)
+                p.style = Paint.Style.STROKE
+            }
         }
         p.style = Paint.Style.FILL
         p.color = Color.WHITE
@@ -233,7 +283,7 @@ class BatteryIconView(context: Context) : View(context) {
         fillAnim = android.animation.ValueAnimator.ofFloat(from, to.toFloat()).apply {
             duration = durationMs
             startDelay = delayMs
-            interpolator = Motion.easeOut
+            interpolator = Motion.springSoft
             addUpdateListener { displayLevel = it.animatedValue as Float }
             start()
         }
@@ -524,13 +574,22 @@ class EqualizerView(context: Context) : View(context) {
     private var energy = 0f // 0 = rest, 1 = full dance
     private var phase = 0f
     private var anim: android.animation.ValueAnimator? = null
-    private val speeds = floatArrayOf(2.6f, 3.9f, 3.1f, 4.6f)
-    private val offsets = floatArrayOf(0f, 1.7f, 3.4f, 0.9f)
+    private val speeds = floatArrayOf(2.6f, 3.9f, 3.1f, 4.6f, 3.4f)
+    private val offsets = floatArrayOf(0f, 1.7f, 3.4f, 0.9f, 2.5f)
+    private val peaks = FloatArray(5)
 
     fun setPlaying(v: Boolean) {
         if (playing == v && anim != null) return
         playing = v
         startLoop()
+    }
+
+    /** v2.0.15: hard-stop for the island snapshot morph — no
+     *  energy-decay animator invalidating during the morph. */
+    fun stopNow() {
+        playing = false
+        energy = 0f
+        anim?.cancel(); anim = null
     }
 
     private fun startLoop() {
@@ -566,18 +625,30 @@ class EqualizerView(context: Context) : View(context) {
         super.onDraw(canvas)
         val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
-        val bars = 4
+        val bars = 5
         val barW = w / (bars * 2 - 1)
-        val restH = h * 0.18f
+        val restH = h * 0.16f
         for (i in 0 until bars) {
-            val wave = 0.5f + 0.5f * kotlin.math.sin(
-                phase * speeds[i] * Math.PI.toFloat() + offsets[i])
+            // v2.0.9: two stacked sines per bar = less metronomic,
+            // more like real music; peak dots fall slowly above
+            val wave = (0.62f * (0.5f + 0.5f * kotlin.math.sin(
+                    phase * speeds[i] * Math.PI.toFloat() + offsets[i])) +
+                0.38f * (0.5f + 0.5f * kotlin.math.sin(
+                    phase * speeds[i] * 2.7f * Math.PI.toFloat() +
+                        offsets[i] * 1.9f))).coerceIn(0f, 1f)
             val bh = restH + (h - restH) * wave * energy
+            if (bh > peaks[i]) peaks[i] = bh
+            else peaks[i] = maxOf(restH, peaks[i] - h * 0.012f)
             val x = i * barW * 2
-            p.alpha = (140 + 115 * energy).toInt()
+            p.alpha = (130 + 125 * energy * (0.55f + 0.45f * wave)).toInt()
             canvas.drawRoundRect(barRect.apply {
                 set(x, h - bh, x + barW, h)
             }, barW / 2f, barW / 2f, p)
+            if (energy > 0.05f && peaks[i] > bh + barW * 0.8f) {
+                p.alpha = (200 * energy).toInt()
+                canvas.drawCircle(x + barW / 2f,
+                    h - peaks[i] - barW * 0.35f, barW * 0.32f, p)
+            }
         }
         p.alpha = 255
     }
@@ -703,6 +774,16 @@ class GlowPulseView(context: Context, private val radiusDp: Int) : View(context)
         p.strokeWidth = 5f * density
         rect.set(1f, 1f, width - 1f, height - 1f)
         canvas.drawRoundRect(rect, radiusDp * density, radiusDp * density, p)
+        // v2.0.9: violet second wave trailing the white one
+        val echo = ((progress - 0.30f) / 0.70f).coerceIn(0f, 1f)
+        if (echo > 0f) {
+            val e2 = echo * 10f * density
+            p.color = Color.argb((95 * (1f - echo)).toInt(), 167, 139, 250)
+            p.strokeWidth = (2.2f - 1.3f * echo) * density
+            rect.set(-e2, -e2, width + e2, height + e2)
+            canvas.drawRoundRect(rect, radiusDp * density + e2,
+                radiusDp * density + e2, p)
+        }
     }
 }
 
@@ -725,7 +806,12 @@ class SparkleBurstView(context: Context) : View(context) {
         floatArrayOf(-0.6f, 50f, 2.8f, 1f, 1.05f), floatArrayOf(-0.15f, 64f, 2.0f, 2f, 0.8f),
         floatArrayOf(0.35f, 48f, 2.4f, 0f, 1.0f), floatArrayOf(0.85f, 58f, 1.8f, 1f, 0.9f),
         floatArrayOf(1.35f, 44f, 2.2f, 2f, 1.1f), floatArrayOf(1.9f, 52f, 1.7f, 0f, 0.85f),
-        floatArrayOf(2.45f, 42f, 2.0f, 1f, 1.0f), floatArrayOf(-2.95f, 56f, 1.8f, 2f, 0.95f)
+        floatArrayOf(2.45f, 42f, 2.0f, 1f, 1.0f), floatArrayOf(-2.95f, 56f, 1.8f, 2f, 0.95f),
+        // v2.0.9: second, wider wave of smaller sparks
+        floatArrayOf(-2.35f, 84f, 1.5f, 2f, 0.7f), floatArrayOf(-1.85f, 92f, 1.3f, 0f, 0.65f),
+        floatArrayOf(-1.3f, 80f, 1.6f, 1f, 0.75f), floatArrayOf(-0.85f, 96f, 1.2f, 2f, 0.6f),
+        floatArrayOf(-0.35f, 86f, 1.5f, 0f, 0.7f), floatArrayOf(0.12f, 90f, 1.3f, 1f, 0.65f),
+        floatArrayOf(0.6f, 78f, 1.6f, 2f, 0.75f), floatArrayOf(1.1f, 82f, 1.2f, 0f, 0.6f)
     )
     private val colors = intArrayOf(
         Color.WHITE, Palette.GREEN, Color.parseColor("#FFD9EC"))
@@ -736,7 +822,7 @@ class SparkleBurstView(context: Context) : View(context) {
         originX = originXPx; originY = originYPx
         anim?.cancel()
         anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 780
+            duration = 980
             startDelay = delayMs
             interpolator = Motion.easeOut
             addUpdateListener {
@@ -770,8 +856,21 @@ class SparkleBurstView(context: Context) : View(context) {
                 10f * density * t + 16f * density * t * t
             val fade = if (t < 0.25f) t / 0.25f else 1f - (t - 0.25f) / 0.75f
             p.color = colors[part[3].toInt()]
-            p.alpha = (200 * fade.coerceIn(0f, 1f)).toInt()
-            canvas.drawCircle(x, y, part[2] * density * (1f - 0.4f * t), p)
+            p.alpha = (215 * fade.coerceIn(0f, 1f)).toInt()
+            val pr = part[2] * density * (1f - 0.4f * t)
+            canvas.drawCircle(x, y, pr, p)
+            // v2.0.9: bigger sparks twinkle with a 4-point star cross
+            if (part[2] >= 2.4f && t in 0.15f..0.85f) {
+                val tw = kotlin.math.sin((t - 0.15f) / 0.7f *
+                    Math.PI.toFloat())
+                val arm = pr * (1.6f + 1.5f * tw)
+                p.alpha = (150 * fade * tw).toInt().coerceIn(0, 255)
+                val sw = 1.1f * density
+                canvas.drawRoundRect(x - arm, y - sw / 2f,
+                    x + arm, y + sw / 2f, sw / 2f, sw / 2f, p)
+                canvas.drawRoundRect(x - sw / 2f, y - arm,
+                    x + sw / 2f, y + arm, sw / 2f, sw / 2f, p)
+            }
         }
         p.alpha = 255
     }
@@ -817,10 +916,18 @@ class RingBurstView(context: Context) : View(context) {
         if (progress < 0f || width <= 0 || height <= 0) return
         val density = resources.displayMetrics.density
         val maxR = min(width, height) / 2f - density
-        val r = maxR * (0.35f + 0.65f * progress)
-        p.color = Color.argb((150 * (1f - progress)).toInt(), 255, 255, 255)
-        p.strokeWidth = (2.2f - 1.4f * progress) * density
+        val r = maxR * (0.30f + 0.70f * progress)
+        p.color = Color.argb((170 * (1f - progress)).toInt(), 255, 255, 255)
+        p.strokeWidth = (2.4f - 1.5f * progress) * density
         canvas.drawCircle(width / 2f, height / 2f, r, p)
+        // v2.0.9: trailing echo ring chasing the first
+        val echo = ((progress - 0.22f) / 0.78f).coerceIn(0f, 1f)
+        if (echo > 0f) {
+            val r2 = maxR * (0.30f + 0.70f * echo)
+            p.color = Color.argb((110 * (1f - echo)).toInt(), 210, 195, 255)
+            p.strokeWidth = (1.8f - 1.1f * echo) * density
+            canvas.drawCircle(width / 2f, height / 2f, r2, p)
+        }
     }
 }
 
@@ -901,17 +1008,117 @@ class VolumeWavesView(context: Context) : View(context) {
             else -> 3
         }
         for (i in 0 until 3) {
-            val r = s * (0.24f + i * 0.17f)
+            var r = s * (0.24f + i * 0.17f)
             var alpha = if (i < lit) 225 else 55
             if (pulseT >= 0f) {
                 val wavePos = pulseT * 3.4f
                 val d = kotlin.math.abs(wavePos - i)
-                if (d < 1f) alpha = maxOf(alpha, (255 * (1f - d)).toInt())
+                if (d < 1f) {
+                    alpha = maxOf(alpha, (255 * (1f - d)).toInt())
+                    // v2.0.9: arc swells outward as the wave passes
+                    r += s * 0.045f * (1f - d)
+                }
             }
             p.alpha = alpha.coerceIn(0, 255)
             arcRect.set(s * 0.40f - r, cy - r, s * 0.40f + r, cy + r)
             canvas.drawArc(arcRect, -42f, 84f, false, p)
         }
+        p.alpha = 255
+    }
+}
+
+/**
+ * v2.0.18: neon light ring around the Dynamic Island capsule
+ * while music plays (replaces the beat-groove bounce). A
+ * pink/violet/blue/green sweep gradient rotates around the
+ * capsule edge with a soft outer glow; pausing dims it to a
+ * static faint ring. One small view, one animator, cancelled
+ * on detach.
+ */
+class NeonBorderView(context: Context) : View(context) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val rect = RectF()
+    private val matrix = android.graphics.Matrix()
+    private var shader: android.graphics.SweepGradient? = null
+    private var shaderW = 0; private var shaderH = 0
+    private var angle = 0f
+    private var glow = 0f // 0 dim/paused, 1 full neon
+    private var active = false
+    private var anim: android.animation.ValueAnimator? = null
+    var cornerDp: Float = 24f
+
+    fun setActive(v: Boolean) {
+        if (active == v && anim != null) return
+        active = v
+        startLoop()
+    }
+
+    private fun startLoop() {
+        if (anim != null) return
+        anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            interpolator = android.view.animation.LinearInterpolator()
+            var last = 0L
+            addUpdateListener {
+                val now = android.os.SystemClock.uptimeMillis()
+                val dt = if (last == 0L) 16f
+                    else (now - last).toFloat().coerceAtMost(50f)
+                last = now
+                val target = if (active) 1f else 0f
+                glow += (target - glow) * (dt / 260f).coerceAtMost(1f)
+                if (active) angle = (angle + dt * 0.14f) % 360f
+                if (!active && glow < 0.01f) {
+                    glow = 0f
+                    anim?.cancel(); anim = null
+                }
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        anim?.cancel(); anim = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat(); val h = height.toFloat()
+        if (w <= 0f || h <= 0f || glow <= 0.01f) return
+        val d = resources.displayMetrics.density
+        if (shader == null || shaderW != width || shaderH != height) {
+            shaderW = width; shaderH = height
+            shader = android.graphics.SweepGradient(w / 2f, h / 2f,
+                intArrayOf(
+                    Color.parseColor("#FF3CB4"),
+                    Color.parseColor("#8B5CFF"),
+                    Color.parseColor("#00C8FF"),
+                    Color.parseColor("#00FFAA"),
+                    Color.parseColor("#FF3CB4")),
+                null)
+        }
+        matrix.setRotate(angle, w / 2f, h / 2f)
+        shader?.setLocalMatrix(matrix)
+        p.shader = shader
+        val r = cornerDp * d
+        // outer glow passes, then the bright core line
+        for ((inset, sw, alpha) in listOf(
+                Triple(3.5f * d, 5f * d, 46f),
+                Triple(2f * d, 3.2f * d, 90f),
+                Triple(1.2f * d, 2f * d, 235f))) {
+            p.strokeWidth = sw
+            p.alpha = (alpha * glow).toInt().coerceIn(0, 255)
+            rect.set(inset, inset, w - inset, h - inset)
+            canvas.drawRoundRect(rect,
+                (r - inset).coerceAtLeast(2f),
+                (r - inset).coerceAtLeast(2f), p)
+        }
+        p.shader = null
         p.alpha = 255
     }
 }

@@ -26,6 +26,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -142,6 +143,61 @@ object Prefs {
         sp(context).getBoolean("now_playing", true)
     fun setNowPlaying(context: Context, v: Boolean) =
         sp(context).edit().putBoolean("now_playing", v).apply()
+
+    /** Dynamic Island morph animation (v2.0.10); default on. */
+    fun dynamicIsland(context: Context): Boolean =
+        sp(context).getBoolean("dynamic_island", true)
+    fun setDynamicIsland(context: Context, v: Boolean) =
+        sp(context).edit().putBoolean("dynamic_island", v).apply()
+
+    /** v2.0.13: last island/popup exception, shown in settings so a
+     *  failure is diagnosable from a screenshot instead of a crash. */
+    fun lastIslandError(context: Context): String? =
+        try { sp(context).getString("island_last_error", null) }
+        catch (t: Throwable) { null }
+    fun setLastIslandError(context: Context, v: String?) {
+        try {
+            sp(context).edit().putString("island_last_error", v).apply()
+        } catch (t: Throwable) { /* best effort */ }
+    }
+
+    // ---- Dynamic Island position (v2.0.11) ----
+    // Offsets in dp from the auto anchor (display cutout centre when
+    // the phone has one, else top-centre below the status bar).
+    // 0/0 = pure auto alignment with the punch-hole camera.
+    fun islandOffsetX(context: Context): Int =
+        sp(context).getInt("island_off_x", 0)
+    fun islandOffsetY(context: Context): Int =
+        sp(context).getInt("island_off_y", 0)
+    fun setIslandOffset(context: Context, xDp: Int, yDp: Int) =
+        sp(context).edit()
+            .putInt("island_off_x", xDp.coerceIn(-160, 160))
+            .putInt("island_off_y", yDp.coerceIn(-40, 220))
+            .apply()
+
+    /**
+     * Cached display-cutout geometry (px), recorded from window
+     * insets by MainActivity / the island overlay itself, so the
+     * capsule can align to the punch hole before its window is
+     * attached. cutoutCx < 0 with checked=true means "this screen
+     * has no cutout" (or none reported); screenW guards against
+     * stale values after a display/rotation change.
+     */
+    fun islandCutoutCx(context: Context): Int =
+        sp(context).getInt("island_cut_cx", -1)
+    fun islandCutoutCy(context: Context): Int =
+        sp(context).getInt("island_cut_cy", -1)
+    fun islandCutoutScreenW(context: Context): Int =
+        sp(context).getInt("island_cut_sw", 0)
+    fun islandCutoutChecked(context: Context): Boolean =
+        sp(context).getBoolean("island_cut_checked", false)
+    fun setIslandCutout(context: Context, cx: Int, cy: Int, screenW: Int) =
+        sp(context).edit()
+            .putInt("island_cut_cx", cx)
+            .putInt("island_cut_cy", cy)
+            .putInt("island_cut_sw", screenW)
+            .putBoolean("island_cut_checked", true)
+            .apply()
 
     /** Hide the app task from the recents list (v2.0.5); default off. */
     fun hideFromRecents(context: Context): Boolean =
@@ -360,6 +416,15 @@ class PopupService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    // v2.0.21: landscape hides the island capsule; Popup also
+    // watches via application ComponentCallbacks, this is the
+    // service-side belt-and-braces path.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        try { Popup.onOrientationChanged(this, newConfig) }
+        catch (t: Throwable) { /* never crash the service */ }
+    }
 
     override fun onDestroy() {
         serviceRunning = false

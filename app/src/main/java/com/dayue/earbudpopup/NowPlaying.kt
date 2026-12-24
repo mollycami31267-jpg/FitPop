@@ -16,6 +16,8 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.app.Notification
 import android.view.View
 
 /**
@@ -31,6 +33,21 @@ class MediaListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         NowPlaying.listenerConnected = true
+        try { activeNotifications?.forEach { NowPlaying.noteNotification(it) } }
+        catch (t: Throwable) { /* best effort */ }
+    }
+
+    // v2.0.18: some music apps put the current lyric line only in
+    // their media notification text. Capture title/text/subText of
+    // media notifications (read-only, in-memory) as a lyric source.
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        try { sbn?.let { NowPlaying.noteNotification(it) } }
+        catch (t: Throwable) { /* best effort */ }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        try { sbn?.packageName?.let { NowPlaying.forgetNotification(it) } }
+        catch (t: Throwable) { /* best effort */ }
     }
 
     override fun onListenerDisconnected() {
@@ -54,8 +71,106 @@ object NowPlaying {
         val durationMs: Long,
         val positionMs: Long,
         val playing: Boolean,
-        val packageName: String
+        val packageName: String,
+        // v2.0.18: current lyric line + next line when the music
+        // app exposes them (metadata lyric field / LRC / media
+        // notification text); empty when it does not - never faked.
+        val lyric: String = "",
+        val lyricNext: String = ""
     )
+
+    private data class NotifText(val title: String, val text: String,
+                                 val sub: String, val big: String)
+    private val notifByPkg =
+        java.util.concurrent.ConcurrentHashMap<String, NotifText>()
+
+    fun noteNotification(sbn: StatusBarNotification) {
+        val n = sbn.notification ?: return
+        val isMedia = n.category == Notification.CATEGORY_TRANSPORT ||
+            n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
+        if (!isMedia) return
+        fun str(key: String) = n.extras.getCharSequence(key)
+            ?.toString()?.trim().orEmpty()
+        notifByPkg[sbn.packageName] = NotifText(
+            str(Notification.EXTRA_TITLE), str(Notification.EXTRA_TEXT),
+            str(Notification.EXTRA_SUB_TEXT),
+            str(Notification.EXTRA_BIG_TEXT))
+    }
+
+    fun forgetNotification(pkg: String) { notifByPkg.remove(pkg) }
+
+    /** Parse LRC / plain multiline lyric text at [positionMs]. */
+    private fun lyricAt(raw: String, positionMs: Long): Pair<String, String> {
+        val stamp = Regex("""\[(\d+):(\d+)(?:[.:](\d+))?]""")
+        val meta = Regex("""\[[a-zA-Z]+:[^]]*]""")
+        val timed = ArrayList<Pair<Long, String>>()
+        val plain = ArrayList<String>()
+        for (line in raw.lines()) {
+            val times = stamp.findAll(line).toList()
+            val text = meta.replace(stamp.replace(line, ""), "").trim()
+            if (text.isBlank()) continue
+            if (times.isEmpty()) plain.add(text)
+            else for (m in times) {
+                val ms = m.groupValues[1].toLong() * 60000 +
+                    m.groupValues[2].toLong() * 1000 +
+                    (m.groupValues[3].padEnd(3, '0').take(3)
+                        .toLongOrNull() ?: 0L)
+                timed.add(ms to text)
+            }
+        }
+        if (timed.isNotEmpty()) {
+            timed.sortBy { it.first }
+            var idx = timed.indexOfLast { it.first <= positionMs + 300 }
+            if (idx < 0) idx = 0
+            return timed[idx].second to
+                (timed.getOrNull(idx + 1)?.second ?: "")
+        }
+        if (plain.isEmpty()) return "" to ""
+        return plain[0] to (plain.getOrNull(1) ?: "")
+    }
+
+    private fun extractLyric(md: MediaMetadata?, pkg: String,
+                             title: String, artist: String,
+                             positionMs: Long): Pair<String, String> {
+        try {
+            if (md != null) {
+                for (key in md.keySet()) {
+                    val k = key.lowercase()
+                    if ("lyric" in k || "lrc" in k) {
+                        val v = try { md.getString(key) }
+                            catch (t: Throwable) { null }
+                        if (!v.isNullOrBlank()) {
+                            val r = lyricAt(v, positionMs)
+                            if (r.first.isNotBlank()) return r
+                        }
+                    }
+                }
+                for (key in listOf(
+                        MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION,
+                        "android.media.metadata.DESCRIPTION")) {
+                    val v = md.getString(key)?.trim().orEmpty()
+                    if (v.isNotBlank() && v != title && v != artist &&
+                        v.length in 2..200) {
+                        val r = lyricAt(v, positionMs)
+                        if (r.first.isNotBlank() && r.first != title)
+                            return r
+                    }
+                }
+            }
+        } catch (t: Throwable) { /* fall through */ }
+        val nt = notifByPkg[pkg]
+        if (nt != null) {
+            for (cand in listOf(nt.text, nt.sub, nt.big)) {
+                val v = cand.trim()
+                if (v.length in 2..120 && v != title && v != artist &&
+                    !v.contains(title)) {
+                    val r = lyricAt(v, positionMs)
+                    if (r.first.isNotBlank()) return r
+                }
+            }
+        }
+        return "" to ""
+    }
 
     /** Has the user granted notification-listener access to this app? */
     fun hasPermission(context: Context): Boolean {
@@ -134,6 +249,9 @@ object NowPlaying {
             }
         }
         if (duration > 0 && position > duration) position = duration
+        val pkg = controller.packageName ?: ""
+        val (lyric, lyricNext) =
+            extractLyric(md, pkg, title, artist, position)
         return Info(
             title = title,
             artist = artist,
@@ -141,7 +259,9 @@ object NowPlaying {
             durationMs = duration,
             positionMs = position,
             playing = playing,
-            packageName = controller.packageName ?: ""
+            packageName = pkg,
+            lyric = lyric,
+            lyricNext = lyricNext
         )
     }
 
@@ -309,6 +429,13 @@ class ProgressLineView(context: Context) : View(context) {
         }
     }
 
+    /** v2.0.15: hard-stop glide during island snapshot morph. */
+    fun stopNow() {
+        animator?.cancel()
+        animator = null
+        playingNow = false
+    }
+
     override fun onDetachedFromWindow() {
         animator?.cancel()
         animator = null
@@ -324,9 +451,15 @@ class ProgressLineView(context: Context) : View(context) {
         p.color = trackColor
         canvas.drawRoundRect(tmpRect.apply { set(0f, 0f, w, h) }, r, r, p)
         if (fraction > 0f) {
-            p.color = fillColor
             val fw = maxOf(h, w * fraction)
+            // v2.0.9: violet-to-white gradient fill (brand accent)
+            p.shader = android.graphics.LinearGradient(
+                0f, 0f, fw, 0f,
+                intArrayOf(android.graphics.Color.argb(235, 167, 139, 250),
+                    android.graphics.Color.argb(245, 255, 255, 255)),
+                null, android.graphics.Shader.TileMode.CLAMP)
             canvas.drawRoundRect(tmpRect.apply { set(0f, 0f, fw, h) }, r, r, p)
+            p.shader = null
             if (playingNow) {
                 // v2.0.7: soft shimmer band sweeping the fill +
                 // a breathing glow dot riding the playhead
@@ -346,9 +479,13 @@ class ProgressLineView(context: Context) : View(context) {
                 p.shader = null
                 val pulse = 0.5f + 0.5f *
                     kotlin.math.sin(shimmerPhase * Math.PI.toFloat() * 4f)
+                // v2.0.9: wider two-layer halo around the playhead
                 p.color = android.graphics.Color.argb(
-                    (90 + 90 * pulse).toInt(), 255, 255, 255)
-                canvas.drawCircle(fw, h / 2f, h * (0.85f + 0.35f * pulse), p)
+                    (45 + 45 * pulse).toInt(), 197, 181, 255)
+                canvas.drawCircle(fw, h / 2f, h * (1.35f + 0.55f * pulse), p)
+                p.color = android.graphics.Color.argb(
+                    (95 + 95 * pulse).toInt(), 255, 255, 255)
+                canvas.drawCircle(fw, h / 2f, h * (0.9f + 0.4f * pulse), p)
                 p.color = android.graphics.Color.WHITE
                 canvas.drawCircle(fw, h / 2f, h * 0.62f, p)
             }

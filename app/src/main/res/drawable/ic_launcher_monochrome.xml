@@ -1,30 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Themed-icon silhouette: over-ear headphones + sound arcs, alpha only. -->
+<!-- Themed-icon silhouette: flowing sound-wave lines + pop dot, alpha only. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
     <path
         android:strokeColor="#000000"
-        android:strokeWidth="6.5"
+        android:strokeWidth="5"
         android:strokeLineCap="round"
         android:fillColor="@android:color/transparent"
-        android:pathData="M32,64 L32,55 A22,22 0 0 1 76,55 L76,64" />
-    <path
-        android:fillColor="#000000"
-        android:pathData="M27,57 h7.5 a4,4 0 0 1 4,4 v17 a4,4 0 0 1 -4,4 H27 a4,4 0 0 1 -4,-4 V61 a4,4 0 0 1 4,-4 z" />
-    <path
-        android:fillColor="#000000"
-        android:pathData="M73.5,57 H81 a4,4 0 0 1 4,4 v17 a4,4 0 0 1 -4,4 h-7.5 a4,4 0 0 1 -4,-4 V61 a4,4 0 0 1 4,-4 z" />
+        android:pathData="M22,62 C32,62 38,44 50,44 C62,44 68,62 80,60" />
     <path
         android:strokeColor="#000000"
-        android:strokeWidth="3.5"
+        android:strokeWidth="3.6"
         android:strokeLineCap="round"
         android:fillColor="@android:color/transparent"
-        android:pathData="M16,60 A13,13 0 0 0 16,79" />
+        android:pathData="M24,48 C34,48 40,36 52,36 C63,36 70,46 82,44" />
     <path
         android:strokeColor="#000000"
-        android:strokeWidth="3.5"
+        android:strokeWidth="3.6"
         android:strokeLineCap="round"
         android:fillColor="@android:color/transparent"
-        android:pathData="M92,60 A13,13 0 0 1 92,79" />
+        android:pathData="M24,74 C34,74 42,60 54,60 C65,60 72,70 82,68" />
+    <path
+        android:fillColor="#000000"
+        android:pathData="M86.5,38 a4.5,4.5 0 1,0 0.1,0 z" />
 </vector>

@@ -1,5 +1,7 @@
 package com.dayue.earbudpopup
 
+import androidx.activity.compose.setContent
+
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
@@ -32,15 +34,222 @@ import android.widget.ImageView
 import java.io.File
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 
-class MainActivity : Activity() {
+// v2.0.32 AGSL liquid-glass lens refraction for the nav capsule.
+// Input "content" is the blurred backdrop snapshot behind the
+// capsule. The capsule edge bends the backdrop along the SDF
+// normal (bevel refraction), the selected pill acts as a convex
+// lens (magnification toward its centre + stronger edge bend),
+// RGB channels sample at slightly different offsets for chromatic
+// dispersion, and a rim specular + travelling sheen finish it.
+private const val AGSL_LIQUID = """
+uniform shader content;
+uniform float2 uSize;
+uniform float4 uPill;
+uniform float uRadius;
+uniform float uPillRadius;
+uniform float uFlow;
+uniform float uBoost;
+uniform float uDensity;
+
+float sdRoundBox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, float2(0.0))) +
+        min(max(q.x, q.y), 0.0) - r;
+}
+float capsuleSdf(float2 p) {
+    return sdRoundBox(p - uSize * 0.5, uSize * 0.5, uRadius);
+}
+float pillSdf(float2 p) {
+    float2 c = uPill.xy + uPill.zw * 0.5;
+    return sdRoundBox(p - c, uPill.zw * 0.5, uPillRadius);
+}
+float2 capsuleNormal(float2 p) {
+    float e = 1.5;
+    float dx = capsuleSdf(p + float2(e, 0.0)) -
+        capsuleSdf(p - float2(e, 0.0));
+    float dy = capsuleSdf(p + float2(0.0, e)) -
+        capsuleSdf(p - float2(0.0, e));
+    float2 g = float2(dx, dy);
+    float l = length(g);
+    return l > 0.001 ? g / l : float2(0.0, -1.0);
+}
+float2 pillNormal(float2 p) {
+    float e = 1.5;
+    float dx = pillSdf(p + float2(e, 0.0)) -
+        pillSdf(p - float2(e, 0.0));
+    float dy = pillSdf(p + float2(0.0, e)) -
+        pillSdf(p - float2(0.0, e));
+    float2 g = float2(dx, dy);
+    float l = length(g);
+    return l > 0.001 ? g / l : float2(0.0, -1.0);
+}
+
+half4 main(float2 p) {
+    float den = max(uDensity, 0.5);
+    float dC = capsuleSdf(p);
+    float dP = pillSdf(p);
+    float2 nC = capsuleNormal(p);
+    float2 nP = pillNormal(p);
+    float2 light = normalize(float2(-0.45, -1.0));
+
+    // capsule bevel refraction: strongest at the rim, flat centre
+    float bevelC = 36.0 * den;
+    float tC = smoothstep(bevelC, 0.0, -dC);
+    float2 offset = nC * (tC * tC) * 32.0 * den;
+
+    // pill convex lens: magnify toward centre + edge bend,
+    // boost while sliding/dragging makes it feel liquid
+    float2 pillC = uPill.xy + uPill.zw * 0.5;
+    float insideP = smoothstep(2.0 * den, -6.0 * den, dP);
+    float bevelP = 20.0 * den;
+    float tP = smoothstep(bevelP, 0.0, -dP) * insideP;
+    float lensK = 0.42 + uBoost * 0.20;
+    offset += (pillC - p) * lensK * insideP;
+    offset += nP * (tP * tP) * (24.0 + uBoost * 20.0) * den;
+
+    // chromatic dispersion: RGB split along the offset
+    float ca = 0.34 + uBoost * 0.26;
+    half4 col;
+    col.r = content.eval(p + offset * (1.0 + ca)).r;
+    col.g = content.eval(p + offset).g;
+    col.b = content.eval(p + offset * (1.0 - ca)).b;
+    col.a = content.eval(p + offset).a;
+
+    // saturation lift so refracted colour stays vivid
+    float lum = dot(col.rgb, half3(0.299, 0.587, 0.114));
+    col.rgb = mix(half3(lum), col.rgb, 1.25);
+
+    // milky glass wash + blue pill tint
+    col.rgb = mix(col.rgb, half3(1.0), 0.10);
+    col.rgb = mix(col.rgb, half3(0.30, 0.56, 0.95),
+        insideP * 0.05);
+
+    // rim specular on capsule and pill, lit from top-left
+    float rimC = smoothstep(3.5 * den, 0.0, abs(dC + 1.5 * den));
+    float specC = rimC * (0.35 + 0.65 *
+        max(dot(nC, light), 0.0));
+    float rimP = smoothstep(3.0 * den, 0.0, abs(dP + 1.2 * den));
+    float specP = rimP * (0.30 + 0.70 *
+        max(dot(nP, light), 0.0)) * (0.8 + uBoost * 0.7);
+    col.rgb += half3(specC * 0.55 + specP * 0.65);
+
+    // travelling diagonal sheen
+    float bandPos = (p.x + p.y * 0.6) / max(uSize.x, 1.0);
+    float band = smoothstep(0.16, 0.0,
+        abs(bandPos - uFlow * 1.6 + 0.3));
+    col.rgb += half3(band * 0.10);
+
+    return col;
+}
+"""
+
+// v2.0.33: sharp convex-lens layer for the selected pill.
+// Dayue on v2.0.32: "根本不是凸透镜" — rightly: the pill was
+// refracting a 30dp-blurred backdrop strip with nothing detailed
+// under it (labels/icons draw ABOVE the refraction layer), so
+// magnification had nothing to magnify. This layer sits ABOVE
+// the nav labels and samples a SHARP (unblurred, full-res)
+// snapshot of backdrop strip + nav labels/icons, magnifying
+// only inside the pill SDF and staying transparent outside it,
+// so the icon/label under the pill visibly bulges like a real
+// convex lens while it slides. Android 13+; any failure hides
+// the layer and the v2.0.32 blurred refraction remains.
+private const val AGSL_LENS = """
+uniform shader content;
+uniform float2 uSize;
+uniform float4 uPill;
+uniform float uPillRadius;
+uniform float uBoost;
+uniform float uDensity;
+uniform float uFlow;
+
+float sdRoundBox(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, float2(0.0))) +
+        min(max(q.x, q.y), 0.0) - r;
+}
+float pillSdf(float2 p) {
+    float2 c = uPill.xy + uPill.zw * 0.5;
+    return sdRoundBox(p - c, uPill.zw * 0.5, uPillRadius);
+}
+float2 pillNormal(float2 p) {
+    float e = 1.5;
+    float dx = pillSdf(p + float2(e, 0.0)) -
+        pillSdf(p - float2(e, 0.0));
+    float dy = pillSdf(p + float2(0.0, e)) -
+        pillSdf(p - float2(0.0, e));
+    float2 g = float2(dx, dy);
+    float l = length(g);
+    return l > 0.001 ? g / l : float2(0.0, -1.0);
+}
+
+half4 main(float2 p) {
+    float den = max(uDensity, 0.5);
+    float dP = pillSdf(p);
+    float inside = smoothstep(1.5 * den, -1.5 * den, dP);
+    if (inside <= 0.001) return half4(0.0);
+    float2 nP = pillNormal(p);
+    float2 pillC = uPill.xy + uPill.zw * 0.5;
+    // convex lens: sample pulled toward centre => image
+    // magnified ~1/(1-k); k=0.40 is ~1.67x, boost while
+    // sliding/dragging pushes it further, plus a radial
+    // bulge term so magnification grows toward the rim
+    // (spherical-lens feel, not flat zoom).
+    float2 rel = pillC - p;
+    float rNorm = clamp(length(rel) /
+        max(uPill.z * 0.5, 1.0), 0.0, 1.0);
+    float lensK = 0.52 + uBoost * 0.22 +
+        rNorm * rNorm * 0.20;
+    float2 offset = rel * lensK * inside;
+    // strong edge bend in the bevel band
+    float bevelP = 22.0 * den;
+    float tP = smoothstep(bevelP, 0.0, -dP) * inside;
+    offset += nP * (tP * tP) * (26.0 + uBoost * 22.0) * den;
+    // chromatic dispersion along the offset
+    float ca = 0.42 + uBoost * 0.30;
+    half4 col;
+    col.r = content.eval(p + offset * (1.0 + ca)).r;
+    col.g = content.eval(p + offset).g;
+    col.b = content.eval(p + offset * (1.0 - ca)).b;
+    col.a = 1.0;
+    float lum = dot(col.rgb, half3(0.299, 0.587, 0.114));
+    col.rgb = mix(half3(lum), col.rgb, 1.18);
+    // faint blue glass tint, mostly clear so the magnified
+    // icon/label reads through the lens
+    col.rgb = mix(col.rgb, half3(0.35, 0.60, 0.98), 0.07);
+    col.rgb = mix(col.rgb, half3(1.0), 0.05);
+    // rim specular + travelling sheen
+    float2 light = normalize(float2(-0.45, -1.0));
+    float rimP = smoothstep(3.2 * den, 0.0,
+        abs(dP + 1.4 * den));
+    float specP = rimP * (0.35 + 0.65 *
+        max(dot(nP, light), 0.0)) * (0.9 + uBoost * 0.8);
+    float bandPos = (p.x + p.y * 0.6) / max(uSize.x, 1.0);
+    float band = smoothstep(0.14, 0.0,
+        abs(bandPos - uFlow * 1.6 + 0.3));
+    col.rgb += half3(specP * 0.75 + band * 0.12 * inside);
+    col.a = inside * 0.97;
+    return col;
+}
+"""
+
+class MainActivity : androidx.activity.ComponentActivity() {
+    // v2.1.0: Compose liquid-glass shell tab bridge. selectTab
+    // writes here; the Compose bottom tabs observe and animate
+    // the liquid pill. Initialised lazily so a Compose failure
+    // can never block the View UI fallback.
+    val liquidTabState: androidx.compose.runtime.MutableIntState by lazy {
+        androidx.compose.runtime.mutableIntStateOf(0)
+    }
+    @Volatile var liquidShellActive = false
     private lateinit var statusText: TextView
     private lateinit var permText: TextView
     private lateinit var devicesText: TextView
-    private lateinit var enableSwitch: Switch
+    private lateinit var enableSwitch: LiquidToggleHostView
     private lateinit var bgPreview: ImageView
     private lateinit var bgStatus: TextView
     private lateinit var bgGrid: GridLayout
@@ -67,12 +276,64 @@ class MainActivity : Activity() {
         }
     }
     private var lastBgKey: String? = null
+    // v2.0.26: horizontal page swipe -> switch tab (set in onCreate)
+    private var tabSwipeHandler: ((Int) -> Unit)? = null
+    private var tabIndexProvider: (() -> Int)? = null
+    private var swipeDownX = 0f
+    private var swipeDownY = 0f
+    private var swipeOnSlider = false
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        try {
+            when (ev.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    swipeDownX = ev.x; swipeDownY = ev.y
+                    swipeOnSlider = hitSeekBar(window.decorView, ev.x, ev.y)
+                }
+                android.view.MotionEvent.ACTION_UP -> {
+                    val dx = ev.x - swipeDownX
+                    val dy = ev.y - swipeDownY
+                    val need = 72f * resources.displayMetrics.density
+                    // only in upper content area, not on nav capsule
+                    val inContent = swipeDownY <
+                        window.decorView.height - 130f *
+                        resources.displayMetrics.density
+                    if (!swipeOnSlider && inContent &&
+                        kotlin.math.abs(dx) > need &&
+                        kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.8f) {
+                        val cur = tabIndexProvider?.invoke() ?: 0
+                        val next = if (dx < 0) cur + 1 else cur - 1
+                        if (next in 0..3) tabSwipeHandler?.invoke(next)
+                    }
+                }
+            }
+        } catch (t: Throwable) { /* swipe is best-effort */ }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun hitSeekBar(v: android.view.View, x: Float, y: Float): Boolean {
+        if (v.visibility != android.view.View.VISIBLE) return false
+        val loc = IntArray(2); v.getLocationOnScreen(loc)
+        // ev coords are window coords; decor is at screen origin-ish
+        val inside = x >= loc[0] && x <= loc[0] + v.width &&
+            y >= loc[1] && y <= loc[1] + v.height
+        if (!inside) return false
+        // sliders and switches own horizontal drags; a page
+        // swipe must never start on them (v2.0.28)
+        if (v is SeekBar || v is LiquidToggleHostView) return true
+        if (v is android.view.ViewGroup) {
+            for (i in 0 until v.childCount)
+                if (hitSeekBar(v.getChildAt(i), x, y)) return true
+        }
+        return false
+    }
     private var hideRecentsHint: TextView? = null
     private var userLeftHint = false
     private var bgGeneration = 0
     private var previewAnimated: AnimatedImageDrawable? = null
     private val chipUpdaters = mutableListOf<() -> Unit>()
     private val switchUpdaters = mutableListOf<() -> Unit>()
+    private val islandPosUpdaters = mutableListOf<() -> Unit>()
 
     /**
      * v2.0.5: apply the "hide from recents" setting to this app's
@@ -124,26 +385,52 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // v2.0.11: learn the punch-hole position from our own
+        // window insets so the island capsule can align to it
+        if (Build.VERSION.SDK_INT >= 28) {
+            try {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        android.view.WindowManager.LayoutParams
+                            .LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            } catch (t: Throwable) { /* best effort */ }
+        }
+        window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+            IslandAnchor.record(this, insets)
+            v.onApplyWindowInsets(insets)
+        }
+        window.decorView.post {
+            IslandAnchor.record(this, window.decorView.rootWindowInsets)
+        }
         applyExcludeFromRecents()
         val density = resources.displayMetrics.density
         fun dp(v: Int) = (v * density).toInt()
         val glass = Prefs.liquidGlass(this)
 
+        // v2.0.21: dark dashboard redesign — deep background,
+        // rounded section cards, bottom floating capsule nav
+        // with four tabs. Every pre-existing setting/entry is
+        // migrated into a section, none dropped.
+        val dashBg = Color.parseColor("#EEF1F8")
+        val dashInk = Color.parseColor("#141824")
+        val dashMuted = Color.parseColor("#6B7280")
+        try {
+            window.statusBarColor = dashBg
+            window.navigationBarColor = dashBg
+            window.decorView.systemUiVisibility =
+                android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        } catch (t: Throwable) {}
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            if (!glass) setBackgroundColor(Palette.BG)
         }
 
-        // Header
+        // Header: compact dashboard row (icon + name + version)
         val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(if (glass) 44 else 36), dp(24), dp(if (glass) 10 else 22))
-            if (!glass) background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Color.parseColor("#1E0F4D"), Palette.VIOLET_DEEP,
-                    Color.parseColor("#9D7BFF"))
-            )
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(40), dp(20), dp(12))
         }
         val headerIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_launcher_art)
@@ -151,55 +438,76 @@ class MainActivity : Activity() {
             clipToOutline = true
             outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(v: android.view.View, o: android.graphics.Outline) {
-                    o.setRoundRect(0, 0, v.width, v.height, dp(28).toFloat())
+                    o.setRoundRect(0, 0, v.width, v.height, dp(16).toFloat())
                 }
             }
-            elevation = dp(10).toFloat()
+            elevation = dp(8).toFloat()
             contentDescription = "FitPop"
         }
-        header.addView(headerIcon, LinearLayout.LayoutParams(dp(104), dp(104)).apply {
-            bottomMargin = dp(14)
+        header.addView(headerIcon, LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+            rightMargin = dp(14)
         })
-        header.addView(TextView(this).apply {
+        val headerTexts = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        headerTexts.addView(TextView(this).apply {
             text = "FitPop"
-            textSize = 32f
-            setTextColor(if (glass) Palette.INK2 else Color.WHITE)
-            typeface = if (glass) Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                else Typeface.DEFAULT_BOLD
-            if (glass) letterSpacing = 0.01f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(4))
+            textSize = 26f
+            setTextColor(dashInk)
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.01f
         })
-        header.addView(TextView(this).apply {
+        headerTexts.addView(TextView(this).apply {
             text = "通用耳机助手 · 全品牌耳机弹窗"
-            textSize = 14f
-            letterSpacing = 0.04f
-            setTextColor(if (glass) Palette.SECONDARY else Color.parseColor("#E6E1FF"))
-            if (!glass) setShadowLayer(dp(2).toFloat(), 0f, dp(1).toFloat(),
-                Color.argb(120, 20, 10, 60))
+            textSize = 13f
+            letterSpacing = 0.03f
+            setTextColor(dashMuted)
+        })
+        header.addView(headerTexts, LinearLayout.LayoutParams(
+            0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(TextView(this).apply {
+            text = "v2.1.7"
+            textSize = 12f
+            setTextColor(Color.parseColor("#2E5BFF"))
+            typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = Glass.drawable(this@MainActivity, 14,
+                GlassVariant.LIGHT, fillAlphaScale = 0.62f,
+                liquid = 3.20f)
         })
         root.addView(header)
 
-        val body = LinearLayout(this).apply {
+        fun pageBody() = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(28))
+            setPadding(dp(18), dp(8), dp(18), dp(118))
         }
+        val dashBody = pageBody()      // 仪表盘
+        val popupBody = pageBody()     // 弹窗
+        val islandBody = pageBody()    // 灵动岛
+        val settingsBody = pageBody()  // 设置
+        val pageBodies = listOf(dashBody, popupBody, islandBody,
+            settingsBody)
 
+        // v2.0.24: static liquid glass (Dayue: "我就要液态玻璃").
+        // No RenderEffect sampler (v2.0.22/23 launch crash);
+        // glass = translucent gradient fill + specular band +
+        // chromatic refraction rim + inner glow over a static
+        // colourful glow backdrop that shows through the cards.
         fun card(): LinearLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(18))
-            background = if (glass) Glass.drawable(this@MainActivity, 24, GlassVariant.LIGHT)
-            else GradientDrawable().apply {
-                setColor(Color.WHITE)
-                cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), Color.parseColor("#E7E1F7"))
-            }
-            elevation = dp(if (glass) 2 else 2).toFloat()
+            // v2.0.31: fill 1.08 -> 0.60 so the shared blurred
+            // saturated backdrop (below) genuinely shows through
+            // the card; liquid rim/bevel strengthened.
+            background = Glass.drawable(this@MainActivity, 28,
+                GlassVariant.LIGHT, fillAlphaScale = 0.50f,
+                liquid = 3.20f)
+            elevation = dp(5).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(if (glass) 12 else 14) }
+            ).apply { bottomMargin = dp(14) }
         }
         fun title(t: String) = TextView(this).apply {
             text = t
@@ -209,19 +517,36 @@ class MainActivity : Activity() {
             setCompoundDrawablesWithIntrinsicBounds(
                 GradientDrawable().apply {
                     cornerRadius = dp(2).toFloat()
-                    setColors(intArrayOf(Palette.VIOLET_DEEP, Palette.PINK))
+                    setColors(intArrayOf(Color.parseColor("#2E7CF6"), Color.parseColor("#8FBCF7")))
                     orientation = GradientDrawable.Orientation.TOP_BOTTOM
                     setSize(dp(4), dp(16))
                 }, null, null, null)
-            setTextColor(if (glass) Palette.INK2 else Palette.INK)
-            typeface = if (glass) Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                else Typeface.DEFAULT_BOLD
+            setTextColor(dashInk)
+            typeface = Typeface.DEFAULT_BOLD
             setPadding(0, 0, 0, dp(8))
         }
+        fun sectionHead(t: String, sub: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(6), dp(4), dp(14))
+            addView(TextView(this@MainActivity).apply {
+                text = t; textSize = 22f
+                setTextColor(dashInk)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = sub; textSize = 13f
+                setTextColor(dashMuted)
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
+        dashBody.addView(sectionHead("仪表盘", "连接状态、当前设备与正在播放"))
+        popupBody.addView(sectionHead("弹窗", "底部弹窗外观、背景与个性化"))
+        islandBody.addView(sectionHead("灵动岛", "顶部胶囊开关、位置与高图层"))
+        settingsBody.addView(sectionHead("设置", "权限、后台、历史与关于"))
         fun bodyText(t: String) = TextView(this).apply {
             text = t
             textSize = 14f
-            setTextColor(if (glass) Palette.SECONDARY else Palette.MUTED)
+            setTextColor(dashMuted)
             setLineSpacing(0f, 1.32f)
         }
         fun primaryButton(t: String, onClick: () -> Unit) = Button(this).apply {
@@ -230,12 +555,9 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             typeface = Typeface.DEFAULT_BOLD
             isAllCaps = false
-            background = if (glass) Glass.drawable(this@MainActivity, 14,
-                GlassVariant.TINTED, Palette.ACCENT)
-            else GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Palette.VIOLET_DEEP, Palette.VIOLET, Palette.PINK)
-            ).apply { cornerRadius = dp(16).toFloat() }
+            background = Glass.drawable(this@MainActivity, 16,
+                GlassVariant.TINTED, Color.parseColor("#2E7CF6"),
+                liquid = 3.00f)
             elevation = dp(4).toFloat()
             Glass.pressMorph(this)
             layoutParams = LinearLayout.LayoutParams(
@@ -246,14 +568,11 @@ class MainActivity : Activity() {
         fun ghostButton(t: String, onClick: () -> Unit) = Button(this).apply {
             text = t
             textSize = 14f
-            setTextColor(if (glass) Palette.ACCENT else Palette.VIOLET)
+            setTextColor(Color.parseColor("#4057D6"))
             isAllCaps = false
-            background = if (glass) Glass.drawable(this@MainActivity, 12, GlassVariant.LIGHT)
-            else GradientDrawable().apply {
-                setColor(Color.parseColor("#F1EDFF"))
-                cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#DDD2FF"))
-            }
+            background = Glass.drawable(this@MainActivity, 16,
+                GlassVariant.LIGHT, fillAlphaScale = 0.55f,
+                liquid = 3.00f)
             Glass.pressMorph(this)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
@@ -280,12 +599,8 @@ class MainActivity : Activity() {
             // highlight glides to the tapped chip instead of the
             // background teleporting between them.
             val indicator = android.view.View(this).apply {
-                background = if (glass) Glass.drawable(this@MainActivity, 18,
-                    GlassVariant.TINTED, Palette.ACCENT)
-                else GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
-                    setColor(Palette.VIOLET)
-                }
+                background = Glass.drawable(this@MainActivity, 18,
+                    GlassVariant.TINTED, Color.parseColor("#2E7CF6"))
             }
             val rowWrap = FrameLayout(this)
             var indicatorPlaced = false
@@ -324,15 +639,11 @@ class MainActivity : Activity() {
                 for ((v, chip) in chips) {
                     val sel = v == cur
                     chip.setTextColor(if (sel) Color.WHITE
-                        else if (glass) Palette.INK2 else Palette.VIOLET)
-                    chip.background = if (glass) {
-                        if (sel) null
-                        else Glass.drawable(this@MainActivity, 18, GlassVariant.LIGHT)
-                    } else if (sel) null else GradientDrawable().apply {
-                        cornerRadius = dp(18).toFloat()
-                        setColor(Color.parseColor("#F1EDFF"))
-                        setStroke(dp(1), Color.parseColor("#DDD2FF"))
-                    }
+                        else Color.parseColor("#6B7280"))
+                    chip.background = if (sel) null
+                    else Glass.drawable(this@MainActivity, 18,
+                        GlassVariant.LIGHT, fillAlphaScale = 0.52f,
+                        liquid = 2.95f)
                     if (sel) moveIndicator(chip, animate)
                 }
             }
@@ -343,7 +654,7 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER
                     setPadding(dp(12), dp(7), dp(12), dp(7))
                     isClickable = true
-                    if (glass) Glass.pressMorph(this)
+                    Glass.pressMorph(this)
                     setOnClickListener { set(value); restyle(animate = true) }
                 }
                 chips.add(value to chip)
@@ -371,17 +682,10 @@ class MainActivity : Activity() {
             }
             row.addView(bodyText(label), LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            val sw = Switch(this).apply {
-                isChecked = get()
-                tintGlassSwitch(this)
-                setOnCheckedChangeListener { v, checked ->
+            val sw = LiquidToggleHostView(this).apply {
+                setCheckedSilent(get())
+                onCheckedChange = { checked ->
                     set(checked)
-                    // v2.0.4: elastic pop on toggle
-                    // v2.0.7: + spring settle and a label nudge
-                    v.animate().cancel()
-                    v.scaleX = 0.82f; v.scaleY = 0.82f
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(460)
-                        .setInterpolator(Motion.spring).start()
                     val label = row.getChildAt(0)
                     label.animate().cancel()
                     label.translationX = if (checked) dp(5).toFloat() else -dp(3).toFloat()
@@ -403,17 +707,12 @@ class MainActivity : Activity() {
         switchRow.addView(TextView(this).apply {
             text = "连接时弹窗"
             textSize = 17f
-            setTextColor(if (glass) Palette.INK2 else Palette.INK)
+            setTextColor(dashInk)
             typeface = Typeface.DEFAULT_BOLD
         }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        enableSwitch = Switch(this).apply {
-            isChecked = Prefs.enabled(this@MainActivity)
-            tintGlassSwitch(this)
-            setOnCheckedChangeListener { v, checked ->
-                v.animate().cancel()
-                v.scaleX = 0.82f; v.scaleY = 0.82f
-                v.animate().scaleX(1f).scaleY(1f).setDuration(380)
-                    .setInterpolator(Motion.pop).start()
+        enableSwitch = LiquidToggleHostView(this).apply {
+            setCheckedSilent(Prefs.enabled(this@MainActivity))
+            onCheckedChange = { checked ->
                 Prefs.setEnabled(this@MainActivity, checked)
                 if (checked) {
                     PopupService.start(this@MainActivity)
@@ -440,14 +739,14 @@ class MainActivity : Activity() {
                 requestOverlay()
             }
         })
-        body.addView(enableCard)
+        dashBody.addView(enableCard)
 
         // Current device card (v2.0 universal): brand/type/capabilities
         val currentCard = card()
         currentCard.addView(title("当前设备"))
         currentDeviceText = bodyText("")
         currentCard.addView(currentDeviceText)
-        body.addView(currentCard)
+        dashBody.addView(currentCard)
 
         // Supported brands / honest tiers (v2.0)
         val supportCard = card()
@@ -455,7 +754,7 @@ class MainActivity : Activity() {
         supportCard.addView(bodyText(
             "真无线入耳、头戴式、贴耳式、颈挂式、有线耳机都能弹窗。\n\n" +
             Universal.SUPPORT_TIERS_TEXT))
-        body.addView(supportCard)
+        settingsBody.addView(supportCard)
 
         // Now playing card (v1.4)
         val npCard = card()
@@ -485,10 +784,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(10), dp(8), dp(10))
-            background = if (glass) Glass.drawable(this@MainActivity, 16, GlassVariant.LIGHT)
-            else GradientDrawable().apply {
-                setColor(Color.parseColor("#F2F0FA"))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(130, 255, 255, 255))
                 cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(90, 140, 160, 200))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -526,14 +825,14 @@ class MainActivity : Activity() {
         }
         npTitle = TextView(this).apply {
             textSize = 15f
-            setTextColor(if (glass) Palette.INK2 else Palette.INK)
+            setTextColor(dashInk)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         npArtist = TextView(this).apply {
             textSize = 12f
-            setTextColor(if (glass) Palette.SECONDARY else Palette.MUTED)
+            setTextColor(dashMuted)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -549,11 +848,11 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(12) })
         fun npBtn(kind: Int, onClick: () -> Unit): FrameLayout {
             val icon = MediaIconView(this, kind,
-                if (glass) Palette.INK2 else Palette.INK)
+                dashInk)
             if (kind == 1) npPlayIcon = icon
             return FrameLayout(this).apply {
                 isClickable = true
-                if (glass) Glass.pressMorph(this)
+                Glass.pressMorph(this)
                 addView(icon, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
                 layoutParams = LinearLayout.LayoutParams(dp(40), dp(44))
                 setOnClickListener { onClick() }
@@ -571,7 +870,7 @@ class MainActivity : Activity() {
         })
         npMini = mini
         npCard.addView(mini)
-        body.addView(npCard)
+        dashBody.addView(npCard)
 
         // Permissions card
         val permCard = card()
@@ -585,7 +884,7 @@ class MainActivity : Activity() {
             "\n华为手机还建议：设置 → 应用 → FitPop → 电池，允许「自启动」和「后台活动」；" +
             "并在最近任务里把本 App 锁定。这样息屏或清后台后也能弹窗。"
         ))
-        body.addView(permCard)
+        settingsBody.addView(permCard)
 
         // Custom background card
         val bgCard = card()
@@ -747,92 +1046,203 @@ class MainActivity : Activity() {
                 toast("已绑定：这台耳机弹窗时用这张背景")
             }
         })
-        body.addView(bgCard)
+        popupBody.addView(bgCard)
 
-        // Personalization card
+        // v2.0.21 sections: island card / popup personalization
+        // card / settings extras card (was one 个性化 card)
         val customCard = card()
-        customCard.addView(title("个性化"))
-        customCard.addView(switchRow("液态玻璃（Liquid Glass）",
+        customCard.addView(title("灵动岛"))
+        customCard.addView(switchRow("灵动岛（顶部胶囊，与底部弹窗并存）",
+            { Prefs.dynamicIsland(this) }) { v ->
+            Prefs.setDynamicIsland(this, v)
+            toast(if (v) "灵动岛已开启，点测试弹窗看看" else "已关闭，只剩底部弹窗")
+        })
+        // v2.0.11: island position — auto-aligns to the punch-hole
+        // camera by default; sliders/drag fine-tune from there
+        customCard.addView(bodyText(
+            "底部弹窗照常从底部出现，灵动岛胶囊在顶部常驻显示电量，播放时变宽显示歌名；点胶囊可收起/唤出底部弹窗，上滑胶囊关闭。灵动岛位置：默认自动对齐屏幕挖孔摄像头；对不准时拖滑杆微调（顶部会实时预览胶囊），或点拖拽定位把胶囊拖到挖孔上松手保存。"))
+        val islandXLabel = bodyText("")
+        val islandYLabel = bodyText("")
+        fun islandPosText() {
+            val x = Prefs.islandOffsetX(this)
+            val y = Prefs.islandOffsetY(this)
+            islandXLabel.text = "水平偏移：$x dp" +
+                if (x == 0) "（挖孔正中）" else ""
+            islandYLabel.text = "垂直偏移：$y dp" +
+                if (y == 0) "（与挖孔同高）" else ""
+        }
+        fun islandSlider(min: Int, max: Int, get: () -> Int,
+                         set: (Int) -> Unit): SeekBar {
+            val bar = SeekBar(this).apply {
+                this.max = max - min
+                progress = get() - min
+                setPadding(dp(6), dp(4), dp(6), dp(4))
+                Glass.styleSeekBar(this@MainActivity, this)
+                setOnSeekBarChangeListener(
+                    object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(
+                            sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                            if (!fromUser) return
+                            set(progress + min)
+                            islandPosText()
+                            Popup.previewIslandPosition(
+                                this@MainActivity, draggable = false)
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+            }
+            islandPosUpdaters.add {
+                val v = get() - min
+                if (bar.progress != v) bar.progress = v
+                islandPosText()
+            }
+            return bar
+        }
+        islandPosText()
+        customCard.addView(islandXLabel)
+        customCard.addView(islandSlider(-120, 120,
+            { Prefs.islandOffsetX(this) }) { v ->
+            Prefs.setIslandOffset(this, v, Prefs.islandOffsetY(this))
+        })
+        customCard.addView(islandYLabel)
+        customCard.addView(islandSlider(-20, 160,
+            { Prefs.islandOffsetY(this) }) { v ->
+            Prefs.setIslandOffset(this, Prefs.islandOffsetX(this), v)
+        })
+        customCard.addView(ghostButton("拖拽定位（把胶囊拖到挖孔上）") {
+            if (!Popup.canShow(this) &&
+                !IslandAccessibilityService.isActive())
+                toast("先授予悬浮窗权限或开启灵动岛高图层，才能拖拽定位")
+            else Popup.previewIslandPosition(this, draggable = true)
+        })
+        customCard.addView(ghostButton("对齐挖孔（重置位置）") {
+            Prefs.setIslandOffset(this, 0, 0)
+            islandPosUpdaters.forEach { it() }
+            Popup.previewIslandPosition(this, draggable = false)
+            toast("已重置，灵动岛自动对齐挖孔")
+        })
+        // v2.0.12: optional accessibility high layer. Normal
+        // overlays sit below the status bar, so status-bar icons
+        // cover the capsule at the punch hole; the accessibility
+        // overlay layer draws above them. Scope stated plainly.
+        customCard.addView(bodyText(
+            "状态栏高图层（可选）：普通悬浮窗的图层在状态栏之下，胶囊对齐挖孔时会被状态栏图标压住。开启 FitPop 无障碍服务后，胶囊会盖在状态栏上层。服务只用来画灵动岛，不读取屏幕内容、不代替点击、不收集数据（FitPop 没有联网权限）。不开启也能用灵动岛，只是胶囊会被状态栏图标压住。"))
+        val islandA11yStatus = bodyText("")
+        fun islandA11yText() {
+            islandA11yStatus.text =
+                if (IslandAccessibilityService
+                        .isEnabledInSettings(this))
+                    "当前：高图层已开启，胶囊盖在状态栏图标上层。"
+                else
+                    "当前：高图层未开启，胶囊可能被状态栏图标压住。"
+        }
+        islandA11yText()
+        islandPosUpdaters.add { islandA11yText() }
+        customCard.addView(islandA11yStatus)
+        // v2.0.13: surface the last island failure (if any) so a
+        // screenshot is enough to diagnose instead of a crash
+        val islandErr = bodyText("")
+        fun islandErrText() {
+            val e = Prefs.lastIslandError(this)
+            islandErr.text = if (e.isNullOrBlank()) ""
+                else "上次灵动岛异常（已自动恢复，不影响使用）：$e"
+        }
+        islandErrText()
+        islandPosUpdaters.add { islandErrText() }
+        customCard.addView(islandErr)
+        customCard.addView(ghostButton("打开无障碍设置（开启灵动岛高图层）") {
+            try {
+                startActivity(Intent(
+                    Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                toast("找到「FitPop · 灵动岛高图层」并开启")
+            } catch (t: Throwable) {
+                toast("打不开无障碍设置，请到系统设置里手动找")
+            }
+        })
+        islandBody.addView(customCard)
+        val popupSetCard = card()
+        popupSetCard.addView(title("个性化"))
+        popupSetCard.addView(switchRow("液态玻璃（Liquid Glass）",
             { Prefs.liquidGlass(this) }) { v ->
             Prefs.setLiquidGlass(this, v)
             toast(if (v) "液态玻璃已开启" else "已切回普通样式")
             recreate()
         })
-        customCard.addView(bodyText("底部按钮文字"))
+        popupSetCard.addView(bodyText("底部按钮文字"))
         val welcomeInput = EditText(this).apply {
             setText(Prefs.welcomeText(this@MainActivity))
             textSize = 15f
-            setTextColor(Palette.INK)
+            setTextColor(dashInk)
+            setHintTextColor(Color.parseColor("#9AA3B2"))
             hint = "Welcome"
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = if (glass) Glass.drawable(this@MainActivity, 14, GlassVariant.LIGHT)
-            else GradientDrawable().apply {
-                setColor(Color.parseColor("#F7F5FD"))
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.parseColor("#E3DBF8"))
-            }
+            background = Glass.drawable(this@MainActivity, 14,
+                GlassVariant.LIGHT, fillAlphaScale = 0.62f,
+                liquid = 2.90f)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
         }
-        customCard.addView(welcomeInput)
-        customCard.addView(ghostButton("保存按钮文字") {
+        popupSetCard.addView(welcomeInput)
+        popupSetCard.addView(ghostButton("保存按钮文字") {
             Prefs.setWelcomeText(this, welcomeInput.text.toString())
             welcomeInput.setText(Prefs.welcomeText(this))
             toast("已保存，点测试弹窗看看")
         })
-        customCard.addView(bodyText("自定义设备名（弹窗、断开提示、通知里显示的名字）"))
+        popupSetCard.addView(bodyText("自定义设备名（弹窗、断开提示、通知里显示的名字）"))
         customNameHint = bodyText("")
-        customCard.addView(customNameHint)
+        popupSetCard.addView(customNameHint)
         customNameInput = EditText(this).apply {
             setText(Prefs.customNameFor(this@MainActivity,
                 Prefs.lastDeviceAddress(this@MainActivity))
                 ?: Prefs.customNameGlobal(this@MainActivity) ?: "")
             textSize = 15f
-            setTextColor(Palette.INK)
+            setTextColor(dashInk)
+            setHintTextColor(Color.parseColor("#9AA3B2"))
             hint = "例如：我的耳机"
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = if (glass) Glass.drawable(this@MainActivity, 14, GlassVariant.LIGHT)
-            else GradientDrawable().apply {
-                setColor(Color.parseColor("#F7F5FD"))
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.parseColor("#E3DBF8"))
-            }
+            background = Glass.drawable(this@MainActivity, 14,
+                GlassVariant.LIGHT, fillAlphaScale = 0.62f,
+                liquid = 2.90f)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
         }
-        customCard.addView(customNameInput)
-        customCard.addView(ghostButton("保存设备名") {
+        popupSetCard.addView(customNameInput)
+        popupSetCard.addView(ghostButton("保存设备名") {
             val v = customNameInput?.text?.toString().orEmpty()
             Prefs.setCustomName(this, Prefs.lastDeviceAddress(this), v)
             toast(if (v.isBlank()) "已恢复默认设备名" else "已保存，点测试弹窗看看")
             refreshCustomNameUi()
         })
-        customCard.addView(ghostButton("恢复默认设备名") {
+        popupSetCard.addView(ghostButton("恢复默认设备名") {
             Prefs.clearCustomName(this, Prefs.lastDeviceAddress(this))
             customNameInput?.setText("")
             toast("已恢复默认设备名")
             refreshCustomNameUi()
         })
-        customCard.addView(chipRow("自动消失时间",
+        popupSetCard.addView(chipRow("自动消失时间",
             listOf("3 秒" to 3, "5 秒" to 5, "8 秒" to 8, "不消失" to 0),
             { Prefs.dismissSec(this) }) { Prefs.setDismissSec(this, it) })
-        customCard.addView(chipRow("弹窗大小",
+        popupSetCard.addView(chipRow("弹窗大小",
             listOf("小" to 0.85f, "中" to 1.0f, "大" to 1.1f),
             { Prefs.sizeScale(this) }) { Prefs.setSizeScale(this, it) })
-        customCard.addView(chipRow("默认背景主题（无自定义背景时）",
+        popupSetCard.addView(chipRow("默认背景主题（无自定义背景时）",
             Themes.all.mapIndexed { i, t -> t.name to i },
             { Prefs.theme(this) }) {
             Prefs.setTheme(this, it); refreshBgPreview()
         })
-        customCard.addView(switchRow("显示耳机插画",
+        popupSetCard.addView(switchRow("显示耳机插画",
             { Prefs.showIllustration(this) }) { Prefs.setShowIllustration(this, it) })
-        customCard.addView(switchRow("弹窗时震动",
+        popupSetCard.addView(switchRow("弹窗时震动",
             { Prefs.vibrate(this) }) { Prefs.setVibrate(this, it) })
-        customCard.addView(switchRow("断开连接时小卡片提示",
+        popupSetCard.addView(switchRow("断开连接时小卡片提示",
             { Prefs.disconnectFeedback(this) }) { Prefs.setDisconnectFeedback(this, it) })
-        customCard.addView(switchRow("在最近任务中隐藏",
+        popupBody.addView(popupSetCard)
+        val settingsCard = card()
+        settingsCard.addView(title("应用设置"))
+        settingsCard.addView(switchRow("在最近任务中隐藏",
             { Prefs.hideFromRecents(this) }) { v ->
             Prefs.setHideFromRecents(this, v)
             applyExcludeFromRecents()
@@ -848,12 +1258,12 @@ class MainActivity : Activity() {
             }
         })
         hideRecentsHint = bodyText("")
-        customCard.addView(hideRecentsHint)
+        settingsCard.addView(hideRecentsHint)
         updateHideRecentsHint()
-        customCard.addView(chipRow("低电量提醒（低于此电量通知）",
+        settingsCard.addView(chipRow("低电量提醒（低于此电量通知）",
             listOf("关" to 0, "10%" to 10, "20%" to 20, "30%" to 30),
             { Prefs.lowBattThreshold(this) }) { Prefs.setLowBattThreshold(this, it) })
-        body.addView(customCard)
+        settingsBody.addView(settingsCard)
 
         // History card
         val histCard = card()
@@ -867,78 +1277,933 @@ class MainActivity : Activity() {
             refreshHistory()
             toast("历史已清空")
         })
-        body.addView(histCard)
+        settingsBody.addView(histCard)
 
         // Devices card
         val devCard = card()
         devCard.addView(title("已配对设备"))
         devicesText = bodyText("正在读取已配对设备…")
         devCard.addView(devicesText)
-        body.addView(devCard)
+        settingsBody.addView(devCard)
 
-        body.addView(TextView(this).apply {
-            text = "FitPop · 版本 2.0.8 · 通用耳机助手"
-            textSize = 12f
-            letterSpacing = 0.03f
-            setTextColor(if (glass) Palette.SECONDARY else Palette.MUTED)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(6))
+        val aboutCard = card()
+        aboutCard.addView(title("关于"))
+        aboutCard.addView(bodyText(
+            "FitPop · 版本 2.1.7 · 通用耳机助手\n" +
+            "全品牌、全类型耳机连接弹窗 + 灵动岛。无联网权限，" +
+            "不收集、不上传任何数据。"))
+        // v2.0.34: liquid-glass diagnostics — Dayue's recording
+        // showed no lens magnification at all on MagicOS, so
+        // the AGSL layer may be silently falling back. This
+        // row reports each layer's real state for a screenshot.
+        val glassStatusText = bodyText(
+            "液态玻璃状态：检测中…\n" +
+            "Android API " + android.os.Build.VERSION.SDK_INT +
+            " · 放大兜底：已开启（选中标签 1.42×）")
+        aboutCard.addView(glassStatusText)
+        settingsBody.addView(aboutCard)
+
+        // v2.0.21: four section pages + bottom floating glass
+        // capsule nav (仪表盘 / 弹窗 / 灵动岛 / 设置)
+        val pageScrollers = pageBodies.map { b ->
+            ScrollView(this).apply {
+                isVerticalScrollBarEnabled = false
+                addView(b)
+                visibility = android.view.View.GONE
+            }
+        }
+        val contentFrame = FrameLayout(this)
+        pageScrollers.forEach { contentFrame.addView(it,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT)) }
+        root.addView(contentFrame, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        val navTabs = listOf(
+            "⌂" to "仪表盘", "▤" to "弹窗",
+            "◎" to "灵动岛", "⚙" to "设置")
+        val navIndicator = android.view.View(this).apply {
+            // selected pill: tinted glass, specular highlight
+            // travels with it as it slides between tabs
+            background = Glass.drawable(this@MainActivity, 26,
+                GlassVariant.TINTED, Color.parseColor("#4A90F2"),
+                fillAlphaScale = 0.16f, liquid = 3.10f)
+            elevation = dp(4).toFloat()
+        }
+        val navRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(10), dp(6), dp(10))
+        }
+        val navItems = mutableListOf<LinearLayout>()
+        var currentTab = 0
+        var pillAnimator: android.animation.ValueAnimator? = null
+        // v2.0.32: assigned by the AGSL refraction engine below;
+        // syncs pill geometry/flow/boost into shader uniforms.
+        var navShaderSync: () -> Unit = {}
+        // v2.0.34: shader-independent convex-lens guarantee.
+        // Dayue's v2.0.33 recording showed NO magnification —
+        // the AGSL lens layer is silently dead on his MagicOS.
+        // So the selected tab's icon+label now really scale to
+        // 1.42x with a spring (bulging past the pill like a
+        // magnified image), neighbours swell continuously as
+        // the pill centre approaches during slide/drag. This
+        // works on every ROM; the shader, when alive, adds
+        // refraction on top.
+        fun styleNavFor(selIndex: Int) {
+            navItems.forEachIndexed { i, item ->
+                val sel = i == selIndex
+                (item.getChildAt(0) as TextView).setTextColor(
+                    if (sel) Color.parseColor("#1668DC") else dashMuted)
+                (item.getChildAt(1) as TextView).setTextColor(
+                    if (sel) Color.parseColor("#1668DC") else dashMuted)
+                val target = if (sel) 1.42f else 1f
+                item.animate().scaleX(target).scaleY(target)
+                    .setDuration(380)
+                    .setInterpolator(Motion.springSoft).start()
+            }
+        }
+        fun applyLensScales(pillCenterX: Float) {
+            // continuous magnification by distance to pill
+            // centre: 1.42x under the pill, fading to 1.0x one
+            // segment away — the lens sweep is visible even
+            // with no shader at all.
+            try {
+                navItems.forEach { item ->
+                    if (item.width <= 0) return@forEach
+                    val c = item.left + item.width / 2f
+                    val d = kotlin.math.abs(pillCenterX - c) /
+                        item.width.toFloat()
+                    val k = (1f - d).coerceIn(0f, 1f)
+                    val sc = 1f + 0.42f * k * k * (3f - 2f * k)
+                    item.animate().cancel()
+                    item.scaleX = sc; item.scaleY = sc
+                }
+            } catch (t: Throwable) { /* decorative */ }
+        }
+        fun styleNav() = styleNavFor(currentTab)
+        fun pillTargetX(index: Int): Float {
+            val item = navItems.getOrNull(index) ?: return 0f
+            return item.left.toFloat() - dp(6)
+        }
+        fun layoutPill() {
+            val item = navItems.getOrNull(currentTab) ?: return
+            if (item.width <= 0) return
+            val lp = navIndicator.layoutParams
+                as FrameLayout.LayoutParams
+            lp.width = item.width
+            lp.height = item.height
+            lp.leftMargin = dp(6)
+            lp.topMargin = dp(10)
+            navIndicator.layoutParams = lp
+        }
+        // v2.0.26: spring slide with liquid stretch — pill elongates
+        // toward travel direction and squashes vertically mid-flight,
+        // specular flow + boost ride along, then settles exactly.
+        fun animatePillTo(index: Int, animate: Boolean) {
+            layoutPill()
+            val targetX = pillTargetX(index)
+            pillAnimator?.cancel()
+            if (!animate) {
+                navIndicator.translationX = targetX
+                navIndicator.scaleX = 1f; navIndicator.scaleY = 1f
+                return
+            }
+            val fromX = navIndicator.translationX
+            val dist = kotlin.math.abs(targetX - fromX)
+            val itemW = navItems.getOrNull(index)?.width?.toFloat()
+                ?.coerceAtLeast(1f) ?: 1f
+            val stretch = (dist / itemW * 0.30f).coerceIn(0.10f, 0.55f)
+            val gd = navIndicator.background as? GlassDrawable
+            pillAnimator = android.animation.ValueAnimator
+                .ofFloat(0f, 1f).apply {
+                duration = 600
+                interpolator = Motion.springBouncy
+                addUpdateListener {
+                    val f = it.animatedFraction
+                    navIndicator.translationX =
+                        fromX + (targetX - fromX) * f
+                    val wave = kotlin.math.sin(
+                        (f.coerceIn(0f, 1f) * Math.PI).toFloat())
+                    navIndicator.scaleX = 1f + stretch * wave
+                    navIndicator.scaleY = 1f - stretch * 0.45f * wave
+                    gd?.boost = wave * 1.0f
+                    applyLensScales(dp(6) +
+                        navIndicator.translationX +
+                        navIndicator.width / 2f)
+                    navShaderSync()
+                }
+                addListener(object :
+                    android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(
+                        a: android.animation.Animator) {
+                        navIndicator.translationX = targetX
+                        navIndicator.scaleX = 1f
+                        navIndicator.scaleY = 1f
+                        gd?.boost = 0f
+                        styleNavFor(index)
+                        navShaderSync()
+                    }
+                    override fun onAnimationCancel(
+                        a: android.animation.Animator) {
+                        navIndicator.scaleX = 1f
+                        navIndicator.scaleY = 1f
+                        gd?.boost = 0f
+                    }
+                })
+                start()
+            }
+        }
+        fun moveNavIndicator(animate: Boolean) =
+            animatePillTo(currentTab, animate)
+        var tabGen = 0
+        // v2.0.30: assigned after the backdrop exists; refreshes
+        // the single nav backdrop-blur layer (see below).
+        var navBlurRefresh: () -> Unit = {}
+        fun resetPage(i: Int) {
+            val sc = pageScrollers[i]
+            sc.animate().cancel()
+            sc.alpha = 1f; sc.translationX = 0f; sc.translationY = 0f
+            sc.scaleX = 1f; sc.scaleY = 1f
+            val b = pageBodies[i]
+            for (c in 0 until b.childCount) {
+                val child = b.getChildAt(c)
+                child.animate().cancel()
+                child.alpha = 1f; child.translationX = 0f
+                child.translationY = 0f
+                child.scaleX = 1f; child.scaleY = 1f
+            }
+        }
+        // v2.0.27 bug fix (Dayue recording): page switch used to
+        // fade the whole scroller in from alpha 0 while every card
+        // also staggered in from alpha 0 with delays, and child
+        // animators of hidden pages were never cancelled — rapid
+        // switching left pages translucent, blank, or showing the
+        // previous page's title over the new page's cards.
+        // Now: cancel+reset every page, only the target is
+        // VISIBLE at full alpha, slide-only entrance, generation
+        // token so stale end-actions cannot resurrect a page.
+        fun selectTab(index: Int, animate: Boolean = true) {
+            if (index == currentTab &&
+                pageScrollers[index].visibility ==
+                    android.view.View.VISIBLE) {
+                resetPage(index)
+                animatePillTo(index, animate)
+                styleNav()
+                return
+            }
+            tabGen++
+            val gen = tabGen
+            val dir = if (index > currentTab) 1 else -1
+            pageScrollers.forEachIndexed { i, sc ->
+                resetPage(i)
+                if (i == index) {
+                    sc.visibility = android.view.View.VISIBLE
+                    if (animate) {
+                        sc.translationX = dir * dp(40).toFloat()
+                        sc.animate().translationX(0f)
+                            .setDuration(380)
+                            .setInterpolator(Motion.springSoft)
+                            .withEndAction {
+                                if (gen == tabGen) {
+                                    sc.translationX = 0f
+                                    sc.alpha = 1f
+                                }
+                            }.start()
+                    }
+                } else {
+                    sc.visibility = android.view.View.GONE
+                }
+            }
+            currentTab = index
+            try { liquidTabState.intValue = index } catch (t: Throwable) {}
+            styleNav()
+            moveNavIndicator(animate)
+            navBlurRefresh()
+        }
+        tabSwipeHandler = { selectTab(it) }
+        tabIndexProvider = { currentTab }
+        navTabs.forEachIndexed { i, (icon, label) ->
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(6), 0, dp(5))
+                // v2.0.28: items never consume touches; the
+                // capsule itself handles tap + pill drag
+                isClickable = false
+                addView(TextView(this@MainActivity).apply {
+                    text = icon; textSize = 18f
+                    gravity = Gravity.CENTER
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = label; textSize = 10.5f
+                    gravity = Gravity.CENTER
+                    typeface = Typeface.DEFAULT_BOLD
+                })
+            }
+            navItems.add(item)
+            navRow.addView(item, LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        // v2.0.28 bug fix (Dayue recording: nav capsule sat at
+        // the TOP over the header and every button was dead):
+        // the v2.0.26 transparent drag layer was a plain View
+        // with MATCH_PARENT height inside a WRAP_CONTENT
+        // FrameLayout — a plain View measures to the full
+        // AT_MOST size, so navWrap stretched over the whole
+        // screen, navRow pinned to the top, and the drag layer
+        // intercepted every touch on the page. Fix: no drag
+        // layer at all. The capsule's height comes only from
+        // navRow, it sits at Gravity.BOTTOM, and tap/drag is
+        // handled by navWrap's own touch listener, which only
+        // ever receives touches inside the capsule bounds.
+        var navDownX = 0f
+        var navLastX = 0f
+        var navDragging = false
+        // v2.0.21 bottom floating capsule nav: translucent
+        // glass fill + edge highlight, floating over content.
+        // v2.0.26: more transparent fill so glows refract through,
+        // slow specular flow gliding across capsule + pill.
+        // v2.0.30 FlClash-inspired liquid glass: FlClash (GPL-3.0,
+        // Flutter/Impeller) does not crash because the engine owns
+        // ONE backdrop copy shared by the floating glass layer —
+        // blur + saturation boost + tint, glass only on floating
+        // chrome, never per-card sampling. Idea borrowed, no code
+        // copied (GPL). Native equivalent: exactly ONE backdrop
+        // layer, inside the nav capsule only, fed by a downscaled
+        // snapshot of the strip behind the capsule and blurred
+        // with RenderEffect (API 31+). It is created lazily after
+        // the first frame, every step is try/catch, and any
+        // failure hides it and restores the v2.0.29 static glass.
+        // Cards stay static — that is the FlClash lesson: few
+        // layers, floating chrome only. (v2.0.22 crashed with a
+        // sampler on every card at launch.)
+        val navBlur = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+            isClickable = false
+            isFocusable = false
+            visibility = android.view.View.GONE
+        }
+        // v2.0.33: sharp lens layer above the labels (see
+        // AGSL_LENS). Exact-size, never clickable, hidden
+        // until the engine below feeds it; below API 33 or
+        // on any failure it simply never appears.
+        val navLens = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+            isClickable = false
+            isFocusable = false
+            visibility = android.view.View.GONE
+        }
+        val navWrap = FrameLayout(this).apply {
+            background = Glass.drawable(this@MainActivity, 32,
+                GlassVariant.LIGHT,
+                fillAlphaScale =
+                    if (android.os.Build.VERSION.SDK_INT >= 31)
+                        0.20f else 0.85f,
+                liquid = 3.20f)
+            elevation = dp(14).toFloat()
+            clipToOutline = true
+            outlineProvider =
+                object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(
+                        v: android.view.View,
+                        outline: android.graphics.Outline) {
+                        val r = dp(32).toFloat()
+                        outline.setRoundRect(0, 0, v.width, v.height, r)
+                    }
+                }
+            // exact-size blur layer, sized from navWrap layout
+            // below — never MATCH_PARENT in a WRAP_CONTENT parent
+            // (the v2.0.26 full-screen interception bug).
+            addView(navBlur, FrameLayout.LayoutParams(0, 0))
+            addView(navIndicator, FrameLayout.LayoutParams(0, 0))
+            addView(navRow, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT))
+            addView(navLens, FrameLayout.LayoutParams(0, 0))
+            // tap = select segment; drag = pill follows finger
+            // with liquid stretch, nearest label lights up live,
+            // release springs into place (v2.0.26 behaviour,
+            // now scoped to the capsule itself)
+            setOnTouchListener { v, e ->
+                try {
+                    val segW = v.width / 4f
+                    when (e.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            navDownX = e.x; navLastX = e.x
+                            navDragging = false
+                            pillAnimator?.cancel()
+                            layoutPill()
+                            navIndicator.animate()
+                                .scaleX(1.09f).scaleY(1.09f)
+                                .setDuration(140).start()
+                            (navIndicator.background as? GlassDrawable)
+                                ?.boost = 0.55f
+                        }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            if (!navDragging &&
+                                kotlin.math.abs(e.x - navDownX) >
+                                    dp(6).toFloat()) navDragging = true
+                            if (navDragging) {
+                                val minX = pillTargetX(0)
+                                val maxX = pillTargetX(3)
+                                val want = e.x - dp(6) -
+                                    navIndicator.width / 2f
+                                navIndicator.translationX =
+                                    want.coerceIn(minX, maxX)
+                                val vel = (e.x - navLastX)
+                                val st = (kotlin.math.abs(vel) /
+                                    dp(60).toFloat() * 0.34f)
+                                    .coerceIn(0f, 0.48f)
+                                navIndicator.scaleX = 1.09f + st
+                                navIndicator.scaleY =
+                                    1.09f - st * 0.42f
+                                val center = navIndicator.translationX +
+                                    dp(6) + navIndicator.width / 2f
+                                val nearest = (center / segW).toInt()
+                                    .coerceIn(0, 3)
+                                navItems.forEachIndexed { i, item ->
+                                    val col = if (i == nearest)
+                                        Color.parseColor("#1668DC")
+                                    else dashMuted
+                                    (item.getChildAt(0) as TextView)
+                                        .setTextColor(col)
+                                    (item.getChildAt(1) as TextView)
+                                        .setTextColor(col)
+                                }
+                                applyLensScales(center)
+                            }
+                            navLastX = e.x
+                        }
+                        android.view.MotionEvent.ACTION_UP,
+                        android.view.MotionEvent.ACTION_CANCEL -> {
+                            val idx = if (navDragging) {
+                                val center = navIndicator.translationX +
+                                    dp(6) + navIndicator.width / 2f
+                                (center / segW).toInt().coerceIn(0, 3)
+                            } else {
+                                (e.x / segW).toInt().coerceIn(0, 3)
+                            }
+                            navDragging = false
+                            selectTab(idx)
+                        }
+                    }
+                    navShaderSync()
+                } catch (t: Throwable) { /* nav stays usable */ }
+                true
+            }
+        }
+        // slow light flow across nav glass (static material,
+        // animated highlight only — no sampling, no crash path)
+        try {
+            val flowAnim = android.animation.ValueAnimator
+                .ofFloat(0f, 1f).apply {
+                duration = 5200
+                repeatCount =
+                    android.animation.ValueAnimator.INFINITE
+                interpolator =
+                    android.view.animation.LinearInterpolator()
+                addUpdateListener {
+                    val f = it.animatedValue as Float
+                    (navWrap.background as? GlassDrawable)?.flow = f
+                    (navIndicator.background as? GlassDrawable)
+                        ?.flow = (f + 0.35f) % 1f
+                    navShaderSync()
+                }
+                start()
+            }
+            Motion.registerLoop(navWrap, flowAnim)
+        } catch (t: Throwable) { /* flow is decorative */ }
+        // backdrop: deep gradient + static soft colour glows
+        // showing through the translucent glass cards (v2.0.21)
+        val backdrop = FrameLayout(this)
+        val dashBgView = DashBackdropView(this)
+        backdrop.addView(dashBgView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
+        // v2.0.31: ONE shared blurred backdrop for the cards —
+        // a downscaled snapshot of the glow scene, blurred +
+        // saturation-boosted, sitting between the glow layer
+        // and the page content. Cards (fill now 0.60) refract
+        // this saturated colour field instead of flat white.
+        // Total RenderEffect layers: this + nav capsule = 2.
+        // Lazy, exact MATCH_PARENT inside a MATCH_PARENT parent
+        // (not the v2.0.26 WRAP_CONTENT trap), never clickable,
+        // any failure hides it and the vivid static glows +
+        // translucent cards still read as glass.
+        val sharedBlur = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.FIT_XY
+            isClickable = false
+            isFocusable = false
+            alpha = 0.88f
+            visibility = android.view.View.GONE
+        }
+        backdrop.addView(sharedBlur, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
+        backdrop.addView(root, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
+        backdrop.addView(navWrap, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            leftMargin = dp(18); rightMargin = dp(18)
+            bottomMargin = dp(16)
         })
-
-        val scroller = ScrollView(this).apply { addView(body) }
-        // v2.0.4: header parallax — icon/title drift slower than the
-        // cards and fade as you scroll into the settings
-        scroller.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-            val f = (scrollY / dp(220).toFloat()).coerceIn(0f, 1f)
-            header.translationY = scrollY * 0.35f
-            header.alpha = 1f - 0.55f * f
-            val hs = 1f - 0.12f * f
-            headerIcon.scaleX = hs; headerIcon.scaleY = hs
+        // v2.1.0: true liquid glass shell (Compose + Kyant0
+        // Backdrop). The View pages (root) are hosted inside
+        // the backdrop layer; the bottom tabs are Compose
+        // glass refracting page + labels. Any setup failure
+        // falls back to the v2.0.34 View UI (backdrop+navWrap).
+        var shellOk = false
+        try {
+            backdrop.removeView(root)
+            setContent {
+                FitPopLiquidShell(
+                    content = root,
+                    tabs = navTabs,
+                    selected = liquidTabState,
+                    onSelect = { selectTab(it) }
+                )
+            }
+            shellOk = true
+            liquidShellActive = true
+        } catch (t: Throwable) {
+            shellOk = false
         }
-        root.addView(scroller)
-        if (glass) {
-            val frame = FrameLayout(this)
-            frame.addView(CalmBackdropView(this), FrameLayout.LayoutParams(
+        if (!shellOk) {
+            try { (root.parent as? android.view.ViewGroup)
+                ?.removeView(root) } catch (t: Throwable) {}
+            backdrop.addView(root, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT))
-            frame.addView(root, FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT))
-            setContentView(frame)
-        } else {
-            setContentView(root)
+            setContentView(backdrop)
+        }
+        selectTab(0, animate = false)
+        navWrap.post { moveNavIndicator(false) }
+        if (liquidShellActive) {
+            try {
+                glassStatusText.text =
+                    "液态玻璃状态\n" +
+                    "引擎：Kyant0 Backdrop 2.0.2（Compose 真折射）\n" +
+                    "底栏：vibrancy + blur + lens 色散，药丸折射标签层\n" +
+                    "开关：Kyant0 LiquidToggle 官方组件（按压膨胀透镜折射轨道）\n" +
+                    "Android API " + android.os.Build.VERSION.SDK_INT
+            } catch (t: Throwable) {}
         }
 
-        // v2.0.4: choreographed page entrance — icon pops in with
-        // an elastic settle and keeps breathing, header text rises,
-        // then every card staggers up in sequence
-        Motion.popIn(headerIcon, delayMs = 60, fromScale = 0.55f,
-            durationMs = 620)
+        // v2.0.30: single nav backdrop-blur engine (FlClash
+        // lesson above). Lazy: first frame is pure static glass;
+        // the blur layer only appears ~700ms in, and any failure
+        // permanently disables it for this session.
+        if (!liquidShellActive &&
+            android.os.Build.VERSION.SDK_INT >= 31) {
+            var blurDead = false
+            var blurBusy = false
+            var lastCapture = 0L
+            var pendingRefresh = false
+            var blurBitmap: android.graphics.Bitmap? = null
+            var effectSet = false
+            // v2.0.32: AGSL lens refraction (Android 13+). The
+            // nav backdrop snapshot is blurred first, then a
+            // RuntimeShader bends it: capsule-edge normal
+            // refraction, pill lens magnification, RGB chromatic
+            // dispersion, rim specular. Any failure (compile,
+            // uniform, OEM quirk) drops back to the v2.0.31
+            // blur-only chain; below API 33 blur-only as before.
+            var agslShader: android.graphics.RuntimeShader? = null
+            var lensShader: android.graphics.RuntimeShader? = null
+            var lensDead =
+                android.os.Build.VERSION.SDK_INT < 33
+            var lensBitmap: android.graphics.Bitmap? = null
+            var lensEffectSet = false
+            var agslDead =
+                android.os.Build.VERSION.SDK_INT < 33
+            var agslFlow = 0f
+            var blurState = "启动中"
+            var agslState = if (agslDead)
+                "不可用（API<33）" else "启动中"
+            var lensState = if (lensDead)
+                "不可用（API<33）" else "启动中"
+            fun updateGlassStatus() {
+                try {
+                    glassStatusText.text =
+                        "液态玻璃状态\n" +
+                        "导航模糊：" + blurState + "\n" +
+                        "折射 shader：" + agslState + "\n" +
+                        "凸透镜层：" + lensState + "\n" +
+                        "放大兜底：已开启（选中标签 1.42×）\n" +
+                        "Android API " +
+                        android.os.Build.VERSION.SDK_INT
+                } catch (t: Throwable) { /* diagnostic only */ }
+            }
+            fun syncShader() {
+                if (agslDead && lensDead) return
+                try {
+                    val sh = agslShader
+                    if (sh == null && lensShader == null) return
+                    if (navWrap.width <= 0 || navWrap.height <= 0)
+                        return
+                    val pw = navIndicator.width *
+                        navIndicator.scaleX
+                    val ph = navIndicator.height *
+                        navIndicator.scaleY
+                    val px = dp(6) + navIndicator.translationX -
+                        (pw - navIndicator.width) / 2f
+                    val py = dp(10) -
+                        (ph - navIndicator.height) / 2f
+                    agslFlow = (navWrap.background as?
+                        GlassDrawable)?.flow ?: agslFlow
+                    val boost = (navIndicator.background as?
+                        GlassDrawable)?.boost ?: 0f
+                    if (!agslDead) sh?.let {
+                        it.setFloatUniform("uSize",
+                            navWrap.width.toFloat(),
+                            navWrap.height.toFloat())
+                        it.setFloatUniform("uPill", px, py, pw, ph)
+                        it.setFloatUniform("uRadius",
+                            dp(32).toFloat())
+                        it.setFloatUniform("uPillRadius",
+                            dp(26).toFloat() * navIndicator.scaleY)
+                        it.setFloatUniform("uFlow", agslFlow)
+                        it.setFloatUniform("uBoost", boost)
+                        it.setFloatUniform("uDensity",
+                            resources.displayMetrics.density)
+                        navBlur.invalidate()
+                    }
+                    if (!lensDead) lensShader?.let {
+                        it.setFloatUniform("uSize",
+                            navWrap.width.toFloat(),
+                            navWrap.height.toFloat())
+                        it.setFloatUniform("uPill", px, py, pw, ph)
+                        it.setFloatUniform("uPillRadius",
+                            dp(26).toFloat() * navIndicator.scaleY)
+                        it.setFloatUniform("uBoost", boost)
+                        it.setFloatUniform("uDensity",
+                            resources.displayMetrics.density)
+                        it.setFloatUniform("uFlow", agslFlow)
+                        navLens.invalidate()
+                    }
+                } catch (t: Throwable) {
+                    agslDead = true
+                    lensDead = true
+                    agslState = "已回退（" +
+                        t.javaClass.simpleName + "）"
+                    lensState = "已回退（uniform 同步失败）"
+                    updateGlassStatus()
+                    try {
+                        navLens.visibility =
+                            android.view.View.GONE
+                    } catch (t2: Throwable) { /* hidden */ }
+                }
+            }
+            navShaderSync = { syncShader() }
+            fun killBlur(reason: String = "未知") {
+                blurDead = true
+                blurState = "已回退静态（" + reason + "）"
+                if (!agslDead) agslState = "随模糊层停用"
+                if (!lensDead) lensState = "随模糊层停用"
+                updateGlassStatus()
+                try {
+                    navBlur.visibility = android.view.View.GONE
+                    navBlur.setImageBitmap(null)
+                    navLens.visibility = android.view.View.GONE
+                    navLens.setImageBitmap(null)
+                    navWrap.background = Glass.drawable(
+                        this@MainActivity, 32, GlassVariant.LIGHT,
+                        fillAlphaScale = 0.85f, liquid = 3.20f)
+                } catch (t: Throwable) { /* static already */ }
+            }
+            fun captureNavBackdrop() {
+                if (blurDead || blurBusy) return
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastCapture < 40L) {
+                    if (!pendingRefresh) {
+                        pendingRefresh = true
+                        navWrap.postDelayed({
+                            pendingRefresh = false
+                            captureNavBackdrop()
+                        }, 48L)
+                    }
+                    return
+                }
+                if (navWrap.width <= 0 || navWrap.height <= 0) return
+                blurBusy = true
+                try {
+                    lastCapture = now
+                    val navLoc = IntArray(2)
+                    val bgLoc = IntArray(2)
+                    navWrap.getLocationInWindow(navLoc)
+                    backdrop.getLocationInWindow(bgLoc)
+                    val left = navLoc[0] - bgLoc[0]
+                    val top = navLoc[1] - bgLoc[1]
+                    val down = 4
+                    val bw = (navWrap.width / down).coerceAtLeast(1)
+                    val bh = (navWrap.height / down).coerceAtLeast(1)
+                    val bmp = android.graphics.Bitmap.createBitmap(
+                        bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bmp)
+                    canvas.scale(1f / down, 1f / down)
+                    canvas.translate(-left.toFloat(), -top.toFloat())
+                    canvas.clipRect(left, top,
+                        left + navWrap.width, top + navWrap.height)
+                    // backdrop scene only: glow background + page
+                    // content. navWrap itself is never drawn, so
+                    // no recursion and no pill in the sample.
+                    dashBgView.draw(canvas)
+                    root.draw(canvas)
+                    val lp = navBlur.layoutParams
+                        as FrameLayout.LayoutParams
+                    if (lp.width != navWrap.width ||
+                        lp.height != navWrap.height) {
+                        lp.width = navWrap.width
+                        lp.height = navWrap.height
+                        navBlur.layoutParams = lp
+                    }
+                    if (!effectSet) {
+                        effectSet = true
+                        val blurFx = android.graphics.RenderEffect
+                            .createBlurEffect(
+                                dp(16).toFloat(), dp(16).toFloat(),
+                                android.graphics.Shader.TileMode.MIRROR)
+                        val sat = android.graphics.ColorMatrix()
+                        sat.setSaturation(1.9f)
+                        val satFx = android.graphics.RenderEffect
+                            .createColorFilterEffect(
+                                android.graphics.ColorMatrixColorFilter(sat))
+                        val blurChain = android.graphics
+                            .RenderEffect
+                            .createChainEffect(satFx, blurFx)
+                        var chained = false
+                        if (!agslDead) {
+                            try {
+                                val sh = android.graphics
+                                    .RuntimeShader(AGSL_LIQUID)
+                                val fx = android.graphics
+                                    .RenderEffect
+                                    .createRuntimeShaderEffect(
+                                        sh, "content")
+                                navBlur.setRenderEffect(
+                                    android.graphics.RenderEffect
+                                        .createChainEffect(
+                                            fx, blurChain))
+                                agslShader = sh
+                                chained = true
+                                agslState = "生效中"
+                                syncShader()
+                            } catch (t: Throwable) {
+                                agslDead = true
+                                agslShader = null
+                                agslState = "已回退（" +
+                                    t.javaClass.simpleName + ": " +
+                                    (t.message ?: "").take(60) + "）"
+                            }
+                        }
+                        if (!chained)
+                            navBlur.setRenderEffect(blurChain)
+                    }
+                    val old = blurBitmap
+                    blurBitmap = bmp
+                    navBlur.setImageBitmap(bmp)
+                    navBlur.visibility = android.view.View.VISIBLE
+                    blurState = "生效中"
+                    updateGlassStatus()
+                    if (old != null && old !== bmp && !old.isRecycled)
+                        old.recycle()
+                    // v2.0.33: sharp lens snapshot — backdrop
+                    // strip + nav labels/icons at full res, no
+                    // blur, so the pill lens has real detail
+                    // (icon/label/scrolled text) to magnify.
+                    // Independent failure: hides only the lens.
+                    if (!lensDead) try {
+                        val lbmp = android.graphics.Bitmap
+                            .createBitmap(navWrap.width,
+                                navWrap.height,
+                                android.graphics.Bitmap.Config
+                                    .ARGB_8888)
+                        val lc = android.graphics.Canvas(lbmp)
+                        lc.translate(-left.toFloat(),
+                            -top.toFloat())
+                        lc.clipRect(left, top,
+                            left + navWrap.width,
+                            top + navWrap.height)
+                        dashBgView.draw(lc)
+                        root.draw(lc)
+                        lc.translate(left.toFloat(),
+                            top.toFloat())
+                        navRow.draw(lc)
+                        if (!lensEffectSet) {
+                            lensEffectSet = true
+                            val lsh = android.graphics
+                                .RuntimeShader(AGSL_LENS)
+                            navLens.setRenderEffect(
+                                android.graphics.RenderEffect
+                                    .createRuntimeShaderEffect(
+                                        lsh, "content"))
+                            lensShader = lsh
+                        }
+                        val llp = navLens.layoutParams
+                            as FrameLayout.LayoutParams
+                        if (llp.width != navWrap.width ||
+                            llp.height != navWrap.height) {
+                            llp.width = navWrap.width
+                            llp.height = navWrap.height
+                            navLens.layoutParams = llp
+                        }
+                        val lold = lensBitmap
+                        lensBitmap = lbmp
+                        navLens.setImageBitmap(lbmp)
+                        navLens.visibility =
+                            android.view.View.VISIBLE
+                        lensState = "生效中"
+                        updateGlassStatus()
+                        if (lold != null && lold !== lbmp &&
+                            !lold.isRecycled) lold.recycle()
+                        syncShader()
+                    } catch (t: Throwable) {
+                        lensDead = true
+                        lensState = "已回退（" +
+                            t.javaClass.simpleName + ": " +
+                            (t.message ?: "").take(60) + "）"
+                        updateGlassStatus()
+                        try {
+                            navLens.visibility =
+                                android.view.View.GONE
+                            navLens.setImageBitmap(null)
+                        } catch (t2: Throwable) { /* hidden */ }
+                    }
+                } catch (t: Throwable) {
+                    killBlur(t.javaClass.simpleName + ": " +
+                        (t.message ?: "").take(60))
+                } finally {
+                    blurBusy = false
+                }
+            }
+            navBlurRefresh = { captureNavBackdrop() }
+            pageScrollers.forEach { sc ->
+                sc.setOnScrollChangeListener { _, _, _, _, _ ->
+                    captureNavBackdrop()
+                }
+            }
+            navWrap.addOnLayoutChangeListener {
+                    _, l, t, r, b, ol, ot, orr, ob ->
+                if (r - l != orr - ol || b - t != ob - ot)
+                    captureNavBackdrop()
+            }
+            // lazy start: launch never depends on the blur layer
+            navWrap.postDelayed({ captureNavBackdrop() }, 700L)
+
+            // v2.0.31: shared card backdrop engine (see sharedBlur
+            // above). Independent dead-flag: if this layer fails,
+            // the nav blur keeps working and vice versa.
+            var sharedDead = false
+            var sharedBitmap: android.graphics.Bitmap? = null
+            var sharedEffectSet = false
+            fun captureSharedBackdrop() {
+                if (sharedDead) return
+                if (!backdrop.isAttachedToWindow) return
+                try {
+                    if (backdrop.width <= 0 || backdrop.height <= 0)
+                        return
+                    val down = 6
+                    val bw = (backdrop.width / down).coerceAtLeast(1)
+                    val bh = (backdrop.height / down).coerceAtLeast(1)
+                    val bmp = android.graphics.Bitmap.createBitmap(
+                        bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bmp)
+                    canvas.scale(1f / down, 1f / down)
+                    // glow scene only — never page content, so no
+                    // recursion and no text ghosting under cards
+                    dashBgView.draw(canvas)
+                    if (!sharedEffectSet) {
+                        sharedEffectSet = true
+                        val blurFx = android.graphics.RenderEffect
+                            .createBlurEffect(
+                                dp(26).toFloat(), dp(26).toFloat(),
+                                android.graphics.Shader.TileMode.MIRROR)
+                        val sat = android.graphics.ColorMatrix()
+                        sat.setSaturation(2.0f)
+                        val satFx = android.graphics.RenderEffect
+                            .createColorFilterEffect(
+                                android.graphics.ColorMatrixColorFilter(sat))
+                        sharedBlur.setRenderEffect(
+                            android.graphics.RenderEffect
+                                .createChainEffect(satFx, blurFx))
+                    }
+                    val old = sharedBitmap
+                    sharedBitmap = bmp
+                    sharedBlur.setImageBitmap(bmp)
+                    sharedBlur.visibility = android.view.View.VISIBLE
+                    if (old != null && old !== bmp && !old.isRecycled)
+                        old.recycle()
+                } catch (t: Throwable) {
+                    sharedDead = true
+                    try {
+                        sharedBlur.visibility =
+                            android.view.View.GONE
+                        sharedBlur.setImageBitmap(null)
+                    } catch (t2: Throwable) { /* static glows */ }
+                }
+            }
+            // refresh slowly so the drifting glows stay in sync
+            // (capture is a 1/6-scale draw of one view — cheap)
+            fun sharedTick() {
+                if (sharedDead) return
+                captureSharedBackdrop()
+                if (!sharedDead && backdrop.isAttachedToWindow)
+                    backdrop.postDelayed({ sharedTick() }, 4500L)
+            }
+            backdrop.postDelayed({ sharedTick() }, 760L)
+        }
+
+        // v2.0.31: slow glow drift — colour behind the glass
+        // slowly orbits (28s period), specular flow already
+        // glides over nav/pill. Decorative only, try/catch.
+        try {
+            val driftAnim = android.animation.ValueAnimator
+                .ofFloat(0f, (Math.PI * 2).toFloat()).apply {
+                duration = 28000
+                repeatCount =
+                    android.animation.ValueAnimator.INFINITE
+                interpolator =
+                    android.view.animation.LinearInterpolator()
+                addUpdateListener {
+                    dashBgView.phase = it.animatedValue as Float
+                    dashBgView.invalidate()
+                }
+                start()
+            }
+            Motion.registerLoop(dashBgView, driftAnim)
+        } catch (t: Throwable) { /* drift is decorative */ }
+
+        // entrance: icon pops in and breathes, header rises,
+        // dashboard cards stagger up
+        Motion.popIn(headerIcon, delayMs = 60, fromScale = 0.45f,
+            durationMs = 700, fromRotation = -14f)
         Motion.floatLoop(headerIcon, ampPx = dp(4).toFloat(),
-            periodMs = 2800, startDelayMs = 760)
+            periodMs = 2600, startDelayMs = 820)
+        Motion.breatheLoop(headerIcon, 1f, 1.05f,
+            periodMs = 3000, startDelayMs = 880)
         for (i in 1 until header.childCount) {
-            Motion.riseIn(header.getChildAt(i), delayMs = 160L + i * 90L,
-                risePx = dp(18).toFloat(), durationMs = 560)
+            Motion.riseIn(header.getChildAt(i),
+                delayMs = 160L + i * 90L,
+                risePx = dp(18).toFloat(), durationMs = 580,
+                slidePx = -dp(14).toFloat())
         }
-        for (i in 0 until body.childCount) {
-            Motion.riseIn(body.getChildAt(i),
-                delayMs = 220L + i * 85L,
-                risePx = dp(38).toFloat(), durationMs = 600)
+        for (i in 0 until dashBody.childCount) {
+            Motion.riseIn(dashBody.getChildAt(i),
+                delayMs = 240L + i * 90L,
+                risePx = dp(42).toFloat(), durationMs = 640)
         }
+        Motion.riseIn(navWrap, delayMs = 420,
+            risePx = dp(30).toFloat(), durationMs = 620)
 
         if (Prefs.enabled(this)) PopupService.start(this)
         requestRuntimePermissions()
     }
 
-    private fun tintGlassSwitch(sw: Switch) {
-        val states = arrayOf(
-            intArrayOf(android.R.attr.state_checked),
-            intArrayOf(-android.R.attr.state_checked))
-        sw.thumbTintList = android.content.res.ColorStateList(states,
-            intArrayOf(Color.WHITE, Color.WHITE))
-        sw.trackTintList = android.content.res.ColorStateList(states,
-            intArrayOf(Palette.GREEN, Color.argb(80, 120, 120, 128)))
-    }
 
     override fun onResume() {
         super.onResume()
@@ -1080,6 +2345,7 @@ class MainActivity : Activity() {
         refreshCurrentDeviceUi()
         chipUpdaters.forEach { it() }
         switchUpdaters.forEach { it() }
+        islandPosUpdaters.forEach { it() }
     }
 
     private fun refreshCustomNameUi() {
