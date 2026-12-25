@@ -372,10 +372,12 @@ class PopupService : Service() {
                     if (intent.getIntExtra("state", 0) == 1) {
                         if (!debounced("wired")) {
                             wiredTracked = true
-                            History.add(this@PopupService, true, name, -1)
                             val prof = Universal.profile(rawWired, "wired", wired = true)
-                            Universal.saveProfile(this@PopupService, prof)
                             Popup.show(this@PopupService, name, -1, "wired", profile = prof)
+                            handler.post {
+                                History.add(this@PopupService, true, name, -1)
+                                Universal.saveProfile(this@PopupService, prof)
+                            }
                         }
                     } else if (wiredTracked) {
                         wiredTracked = false
@@ -413,6 +415,8 @@ class PopupService : Service() {
             registerReceiver(receiver, filter)
         }
         handler.postDelayed(periodicScan, 3000)
+        // v2.1.8: prewarm popup assets while idle
+        handler.post { Popup.prewarm(this) }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -495,8 +499,6 @@ class PopupService : Service() {
         // nickname never leaks onto a newly connected brand (v2.0).
         val name = Prefs.resolveName(this, rawName, address)
         val profile = Universal.profileOf(this, device)
-        Universal.saveProfile(this, profile)
-        Prefs.setLastDevice(this, address, rawName)
         val battery = reflectionBattery(device)
         val freshAirPods = lastAirPods?.takeIf {
             System.currentTimeMillis() - lastAirPodsSeenAt < 30_000
@@ -507,22 +509,33 @@ class PopupService : Service() {
             tracked[address] = name
             lowBattNotified.remove(address)
         }
-        History.add(this, true, name, battery)
         connectedDeviceName = name
         connectedAddress = address
         connectedBattery = if (battery in 0..100) battery else -1
-        refreshNotification(this)
+        // v2.1.8 latency: popup FIRST. History JSON, profile/prefs
+        // writes, notification refresh, BLE scan and GATT battery
+        // all run after the card is on screen — none of them may
+        // sit between the connect broadcast and the popup.
         Popup.show(
             this, name, battery, address,
             airPods = if (looksLikeAirPods) freshAirPods else null,
             profile = profile
         )
-        if (battery in 0..100) {
-            updateNotification(name, battery)
-            checkLowBattery(address, name, battery)
+        handler.post {
+            try {
+                Universal.saveProfile(this, profile)
+                Prefs.setLastDevice(this, address, rawName)
+                History.add(this, true, name, battery)
+                refreshNotification(this)
+                if (battery in 0..100) {
+                    updateNotification(name, battery)
+                    checkLowBattery(address, name, battery)
+                }
+                startScanBurst(20_000)
+                if (battery !in 0..100 && freshAirPods == null)
+                    readGattBattery(device)
+            } catch (t: Throwable) { /* bookkeeping best-effort */ }
         }
-        startScanBurst(20_000)
-        if (battery !in 0..100 && freshAirPods == null) readGattBattery(device)
     }
 
     private fun onDisconnected(device: BluetoothDevice) {

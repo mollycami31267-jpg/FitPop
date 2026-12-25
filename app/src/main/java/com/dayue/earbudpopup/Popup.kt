@@ -158,6 +158,13 @@ object Popup {
     @Volatile var showing: Boolean = false
         private set
     private val handler = Handler(Looper.getMainLooper())
+    // v2.1.8: popup latency — when already on the main thread
+    // (broadcast receiver / test button), run immediately instead
+    // of queueing behind whatever the main looper is doing.
+    private inline fun postNow(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else handler.post { block() }
+    }
     private var dismissRunnable: Runnable? = null
     @Volatile var currentAddress: String? = null
         private set
@@ -224,6 +231,26 @@ object Popup {
     @Volatile private var islandLandscape = false
     private var islandRestoreOnPortrait = false
     private var orientationWatcherOn = false
+
+    /**
+     * v2.1.8 prewarm: decode the likely background into cache and
+     * touch prefs/now-playing permission paths while idle, so the
+     * connect->popup path does no first-time work. Best-effort.
+     */
+    fun prewarm(context: Context) {
+        try {
+            val ctx = context.applicationContext
+            val w = cardWidth(ctx)
+            val h = (w * 1.05f).toInt().coerceAtLeast(1)
+            val file = BgLoader.pickFile(ctx, Prefs.lastDeviceAddress(ctx))
+            if (file != null && BgLoader.cached(ctx, file, w, h) == null)
+                BgLoader.loadAsync(ctx, file, w, h) { }
+            Prefs.liquidGlass(ctx); Prefs.dynamicIsland(ctx)
+            Prefs.nowPlaying(ctx); Prefs.theme(ctx)
+            NowPlaying.hasPermission(ctx)
+            ensureOrientationWatcher(ctx)
+        } catch (t: Throwable) { /* prewarm is best-effort */ }
+    }
 
     fun canShow(context: Context): Boolean =
         try { Settings.canDrawOverlays(context) }
@@ -443,7 +470,7 @@ object Popup {
             }
             return
         }
-        handler.post {
+        postNow {
           try {
             islandGen++
             closeIslandPreview(context, immediate = true)
@@ -1463,18 +1490,18 @@ object Popup {
                 // touch, settles; alpha on its own quicker curve
                 root.animate()
                     .translationY(0f).scaleX(1f).scaleY(1f).rotation(0f)
-                    .setDuration(820)
+                    .setDuration(760)
                     .setInterpolator(Motion.springBouncy)
                     .start()
                 ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = 380
+                    duration = 240
                     interpolator = Motion.easeOut
                     addUpdateListener { root.alpha = it.animatedValue as Float }
                     start()
                 }
             }
-            glow.pulse(delayMs = 180, durationMs = 1250)
-            sparkles.burst(dp(52).toFloat(), dp(44).toFloat(), delayMs = 380)
+            glow.pulse(delayMs = 110, durationMs = 1250)
+            sparkles.burst(dp(52).toFloat(), dp(44).toFloat(), delayMs = 260)
             // v2.0.7: background settles from a slight zoom, then
             // breathes gently (GIFs too — scale only, decode untouched)
             bgView?.let { bv ->
@@ -1496,7 +1523,7 @@ object Popup {
             // layer stagger
             illustrationView?.let { iv ->
                 // v2.0.9: spins in from a tilt, elastic landing
-                Motion.popIn(iv, delayMs = 80, fromScale = 0.35f,
+                Motion.popIn(iv, delayMs = 40, fromScale = 0.35f,
                     durationMs = 640, fromRotation = -16f)
                 // breathing float once it has landed
                 Motion.floatLoop(iv, ampPx = dp(4).toFloat(),
@@ -1507,34 +1534,34 @@ object Popup {
             }
             // v2.0.9: name slides in from the left, battery from
             // the right — layers arrive from different directions
-            Motion.riseIn(topCol, delayMs = 150, risePx = dp(14).toFloat(),
+            Motion.riseIn(topCol, delayMs = 90, risePx = dp(14).toFloat(),
                 durationMs = 600, slidePx = -dp(26).toFloat())
             statusDot?.let {
-                Motion.popIn(it, delayMs = 300, fromScale = 0.2f,
+                Motion.popIn(it, delayMs = 190, fromScale = 0.2f,
                     durationMs = 480)
                 Motion.pulseLoop(it, minAlpha = 0.4f, maxScale = 1.6f,
                     periodMs = 950, startDelayMs = 850)
             }
             if (airPods == null) {
-                Motion.riseIn(batteryBlock, delayMs = 240,
+                Motion.riseIn(batteryBlock, delayMs = 150,
                     risePx = dp(10).toFloat(), durationMs = 580,
                     slidePx = dp(24).toFloat())
             }
-            Motion.riseIn(barPanel, delayMs = 300, risePx = dp(26).toFloat(),
+            Motion.riseIn(barPanel, delayMs = 190, risePx = dp(26).toFloat(),
                 durationMs = 640)
             // v2.0.9: inside the panel, rows stagger too — song
             // row slides, buttons pop one by one, volume rises last
             npView?.let {
-                Motion.riseIn(it, delayMs = 420, risePx = dp(12).toFloat(),
+                Motion.riseIn(it, delayMs = 290, risePx = dp(12).toFloat(),
                     durationMs = 560, slidePx = -dp(18).toFloat())
             }
             for (i in 0 until ctrlRow.childCount) {
                 Motion.popIn(ctrlRow.getChildAt(i),
-                    delayMs = 500L + i * 80L, fromScale = 0.4f,
+                    delayMs = 350L + i * 70L, fromScale = 0.4f,
                     durationMs = 520,
                     fromRotation = if (i == 1) 0f else if (i == 0) -14f else 14f)
             }
-            Motion.riseIn(volRow, delayMs = 660, risePx = dp(14).toFloat(),
+            Motion.riseIn(volRow, delayMs = 480, risePx = dp(14).toFloat(),
                 durationMs = 560)
             // v2.0.7/2.0.9: album cover breathes + sways while up
             npArtWrapRef?.let {
@@ -1543,10 +1570,10 @@ object Popup {
                 Motion.swayLoop(it, ampDeg = 1.5f,
                     periodMs = 3600, startDelayMs = 1000)
             }
-            Motion.riseIn(pillWrap, delayMs = 580, risePx = dp(18).toFloat(),
+            Motion.riseIn(pillWrap, delayMs = 420, risePx = dp(18).toFloat(),
                 durationMs = 580)
-            welcomeReveal(pill, delayMs = 660)
-            pillShimmer.sweep(delayMs = 1180, durationMs = 850, repeats = 2)
+            welcomeReveal(pill, delayMs = 500)
+            pillShimmer.sweep(delayMs = 980, durationMs = 850, repeats = 2)
             // battery sweep + count-up
             shownBattery = if (battery in 0..100) 0f else -1f
             if (airPods != null) {
@@ -1644,14 +1671,14 @@ object Popup {
 
             // ---- initial appearance: classic bottom card ----
             root.alpha = 0f
-            root.translationY = dp(150).toFloat()
+            root.translationY = dp(108).toFloat()
             root.pivotX = cardW / 2f
             root.pivotY = cardH.toFloat()
-            root.scaleX = 0.90f
-            root.scaleY = 0.90f
+            root.scaleX = 0.93f
+            root.scaleY = 0.93f
             root.rotation = -1.4f
             val addedWm = addIslandWindow(ctx, windowRoot, params, wm)
-                ?: return@post
+                ?: return@postNow
             view = windowRoot
             viewWm = addedWm
             showing = true
@@ -1955,7 +1982,9 @@ object Popup {
     // (cover + equalizer + title); it stays while playing and
     // shrinks away ~12s after pause / connect.
     private fun closeCapsule(context: Context,
-                             immediate: Boolean = false) {
+                             immediate: Boolean = false,
+                             exitX: Float = 0f,
+                             exitY: Float = -12f) {
         capsuleHideRunnable?.let { handler.removeCallbacks(it) }
         capsuleHideRunnable = null
         capsuleTicker?.let { handler.removeCallbacks(it) }
@@ -1985,11 +2014,14 @@ object Popup {
             return
         }
         pill.animate().cancel()
+        val dens = context.resources.displayMetrics.density
         pill.animate().alpha(0f)
-            .translationY(pill.translationY -
-                (12 * context.resources.displayMetrics.density))
+            .translationX(pill.translationX + exitX * dens)
+            .translationY(pill.translationY + exitY * dens)
             .scaleX(0.68f).scaleY(0.82f)
-            .setDuration(300).setInterpolator(Motion.easeIn)
+            .rotation(pill.rotation +
+                (exitX / 40f).coerceIn(-6f, 6f))
+            .setDuration(320).setInterpolator(Motion.easeIn)
             .withEndAction {
                 try { mgr.removeView(v) }
                 catch (t: Throwable) { /* already gone */ }
@@ -2334,10 +2366,22 @@ object Popup {
                 capsuleWidthAnim?.cancel()
                 val growing = targetW > fromW || targetH > fromH
                 fun resizeWindow(w: Int, h: Int) {
-                    params.width = w + margin * 2
-                    params.height = h + margin * 2
-                    params.x = (anchor.cx - params.width / 2)
-                        .coerceIn(0, max(0, screenW - params.width))
+                    if (params.width >= screenW) {
+                        // v2.1.9: swipe-expanded window; keep
+                        // full width, re-centre pill on anchor
+                        params.height = h + margin * 2
+                        val lp = pill.layoutParams as
+                            FrameLayout.LayoutParams
+                        lp.leftMargin =
+                            (anchor.cx - w / 2).coerceAtLeast(0)
+                        pill.layoutParams = lp
+                    } else {
+                        params.width = w + margin * 2
+                        params.height = h + margin * 2
+                        params.x = (anchor.cx - params.width / 2)
+                            .coerceIn(0,
+                                max(0, screenW - params.width))
+                    }
                     try {
                         capsuleWm?.updateViewLayout(wrap, params)
                     } catch (t: Throwable) {
@@ -2465,14 +2509,88 @@ object Popup {
                 }
                 if (!playing) scheduleCapsuleHide(ctx)
             }
-            // tap toggles the bottom card; swipe up closes capsule;
-            // swipe down (re)shows the bottom card
+            // v2.1.9 gestures: tap toggles the bottom card;
+            // swipe LEFT / RIGHT / UP closes the capsule
+            // (follow + fade + tilt, fling velocity counts);
+            // swipe down (re)shows the bottom card. Playing
+            // capsule behaves the same. Window widens once
+            // on touch-down so horizontal follow is not
+            // clipped, restores on release.
+            var downX = 0f
             var downY = 0f
             var downTime = 0L
+            var lastX = 0f
+            var lastY = 0f
+            var lastT = 0L
+            var velX = 0f // px per ms, smoothed
+            var velY = 0f
+            var swipeExpanded = false
+            fun expandForSwipe() {
+                if (swipeExpanded) return
+                swipeExpanded = true
+                try {
+                    params.width = screenW
+                    params.x = 0
+                    val lp = pill.layoutParams as
+                        FrameLayout.LayoutParams
+                    lp.gravity = Gravity.TOP or Gravity.START
+                    lp.leftMargin =
+                        (anchor.cx - capsuleVisualW / 2)
+                            .coerceAtLeast(0)
+                    pill.layoutParams = lp
+                    capsuleWm?.updateViewLayout(wrap, params)
+                } catch (t: Throwable) {
+                    noteIslandError(ctx, "capsule-swipe-expand", t)
+                }
+            }
+            fun restoreAfterSwipe() {
+                if (!swipeExpanded) return
+                swipeExpanded = false
+                try {
+                    params.width = capsuleVisualW + margin * 2
+                    params.height = capsuleVisualH + margin * 2
+                    params.x = (anchor.cx - params.width / 2)
+                        .coerceIn(0, max(0, screenW - params.width))
+                    val lp = pill.layoutParams as
+                        FrameLayout.LayoutParams
+                    lp.gravity = Gravity.TOP or
+                        Gravity.CENTER_HORIZONTAL
+                    lp.leftMargin = 0
+                    pill.layoutParams = lp
+                    capsuleWm?.updateViewLayout(wrap, params)
+                } catch (t: Throwable) {
+                    noteIslandError(ctx, "capsule-swipe-restore", t)
+                }
+            }
+            fun dragGlow(progress: Float) {
+                // free-play: rim brightens violet as the
+                // capsule is dragged toward dismissal
+                try {
+                    val a = (46 + 170 * progress).toInt()
+                        .coerceIn(46, 216)
+                    capsuleBg?.setStroke(dp(1),
+                        Color.argb(a, 167, 139, 250))
+                } catch (t: Throwable) { /* cosmetic only */ }
+            }
+            fun springBack() {
+                dragGlow(0f)
+                pill.animate().translationX(0f).translationY(0f)
+                    .rotation(0f).alpha(1f)
+                    .scaleX(1f).scaleY(1f)
+                    .setDuration(460)
+                    .setInterpolator(Motion.springBouncy)
+                    .withEndAction { restoreAfterSwipe() }
+                    .start()
+            }
             pill.setOnTouchListener { _, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        downY = e.rawY; downTime = e.eventTime
+                        downX = e.rawX; downY = e.rawY
+                        lastX = e.rawX; lastY = e.rawY
+                        lastT = e.eventTime
+                        downTime = e.eventTime
+                        velX = 0f; velY = 0f
+                        expandForSwipe()
                         pill.animate().cancel()
                         pill.animate().scaleX(0.97f).scaleY(0.97f)
                             .setDuration(130)
@@ -2480,37 +2598,111 @@ object Popup {
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
+                        val dt = (e.eventTime - lastT)
+                            .coerceAtLeast(1)
+                        velX = velX * 0.6f +
+                            (e.rawX - lastX) / dt * 0.4f
+                        velY = velY * 0.6f +
+                            (e.rawY - lastY) / dt * 0.4f
+                        lastX = e.rawX; lastY = e.rawY
+                        lastT = e.eventTime
+                        val dx = e.rawX - downX
                         val dy = e.rawY - downY
-                        pill.translationY =
-                            dy.coerceIn(-dp(42).toFloat(),
-                                dp(30).toFloat())
-                        pill.alpha = if (dy < 0)
-                            (1f + dy / dp(90)).coerceIn(0.35f, 1f)
-                            else 1f
-                        val stretch = if (dy > 0)
-                            1f + (dy / dp(300)).coerceAtMost(0.08f)
-                            else 1f
-                        pill.scaleX = 0.97f * stretch
-                        pill.scaleY = 0.97f * stretch
+                        val adx = kotlin.math.abs(dx)
+                        val ady = kotlin.math.abs(dy)
+                        when {
+                            // horizontal: close drag
+                            adx > ady * 1.15f -> {
+                                pill.translationX = dx.coerceIn(
+                                    -dp(150).toFloat(),
+                                    dp(150).toFloat())
+                                pill.translationY = dy * 0.25f
+                                pill.rotation =
+                                    (dx / dp(28)).coerceIn(-5f, 5f)
+                                val prog = (adx / dp(130))
+                                    .coerceIn(0f, 1f)
+                                pill.alpha = 1f - 0.55f * prog
+                                val s = 0.97f - 0.10f * prog
+                                pill.scaleX = s; pill.scaleY = s
+                                dragGlow(prog)
+                            }
+                            // up: close drag
+                            dy < 0 -> {
+                                pill.translationY = dy.coerceIn(
+                                    -dp(52).toFloat(), 0f)
+                                pill.translationX = dx * 0.3f
+                                pill.rotation =
+                                    (dx / dp(40)).coerceIn(-3f, 3f)
+                                val prog = (-dy / dp(70))
+                                    .coerceIn(0f, 1f)
+                                pill.alpha = 1f - 0.6f * prog
+                                val s = 0.97f - 0.08f * prog
+                                pill.scaleX = s; pill.scaleY = s
+                                dragGlow(prog)
+                            }
+                            // down: summon-card stretch
+                            else -> {
+                                pill.translationY = dy.coerceIn(
+                                    0f, dp(30).toFloat())
+                                pill.translationX = dx * 0.2f
+                                pill.rotation = 0f
+                                pill.alpha = 1f
+                                val stretch = 1f +
+                                    (dy / dp(300))
+                                        .coerceAtMost(0.08f)
+                                pill.scaleX = 0.97f * stretch
+                                pill.scaleY = 0.97f * stretch
+                                dragGlow(0f)
+                            }
+                        }
                         true
                     }
                     MotionEvent.ACTION_UP,
                     MotionEvent.ACTION_CANCEL -> {
+                        val dx = e.rawX - downX
                         val dy = e.rawY - downY
+                        val adx = kotlin.math.abs(dx)
+                        val ady = kotlin.math.abs(dy)
                         val cancelled =
                             e.actionMasked ==
                                 MotionEvent.ACTION_CANCEL
-                        pill.animate().scaleX(1f).scaleY(1f)
-                            .alpha(1f)
-                            .setDuration(420)
-                            .setInterpolator(Motion.springBouncy)
-                            .start()
+                        val horizClose = !cancelled &&
+                            adx > ady * 1.15f &&
+                            (adx > dp(56) ||
+                                (adx > dp(26) &&
+                                    kotlin.math.abs(velX) > 0.55f &&
+                                    (velX > 0) == (dx > 0)))
+                        val upClose = !cancelled &&
+                            ady >= adx * 0.85f &&
+                            (dy < -dp(28) ||
+                                (dy < -dp(14) && velY < -0.55f))
                         when {
-                            !cancelled && dy < -dp(28) ->
-                                closeCapsule(ctx)
-                            !cancelled && dy > dp(20) -> {
+                            horizClose -> {
+                                dragGlow(0f)
+                                closeCapsule(ctx,
+                                    exitX = if (dx > 0) 190f
+                                        else -190f,
+                                    exitY = pill.translationY /
+                                        ctx.resources
+                                            .displayMetrics.density)
+                            }
+                            upClose -> {
+                                dragGlow(0f)
+                                closeCapsule(ctx,
+                                    exitX = pill.translationX /
+                                        ctx.resources
+                                            .displayMetrics.density,
+                                    exitY = -64f)
+                            }
+                            !cancelled && dy > dp(20) &&
+                                ady > adx -> {
+                                restoreAfterSwipe()
+                                dragGlow(0f)
                                 capsuleRipple()
                                 pill.animate()
+                                    .translationX(0f).rotation(0f)
+                                    .alpha(1f)
+                                    .scaleX(1f).scaleY(1f)
                                     .translationY(-dp(7).toFloat())
                                     .setDuration(180)
                                     .setInterpolator(Motion.easeOut)
@@ -2524,14 +2716,31 @@ object Popup {
                                     }.start()
                                 lastShow?.invoke()
                             }
+                            // tap: small movement + short
+                            // press only (anti-mis-touch)
                             !cancelled &&
+                                adx < dp(12) && ady < dp(12) &&
                                 e.eventTime - downTime < 400 -> {
+                                restoreAfterSwipe()
+                                dragGlow(0f)
                                 capsuleRipple()
                                 val card = view
-                                if (showing && card != null)
-                                    animateOut(ctx, card)
-                                else {
+                                if (showing && card != null) {
                                     pill.animate()
+                                        .translationX(0f)
+                                        .translationY(0f)
+                                        .rotation(0f).alpha(1f)
+                                        .scaleX(1f).scaleY(1f)
+                                        .setDuration(420)
+                                        .setInterpolator(
+                                            Motion.springBouncy)
+                                        .start()
+                                    animateOut(ctx, card)
+                                } else {
+                                    pill.animate()
+                                        .translationX(0f)
+                                        .rotation(0f).alpha(1f)
+                                        .scaleX(1f).scaleY(1f)
                                         .translationY(-dp(7).toFloat())
                                         .setDuration(180)
                                         .setInterpolator(Motion.easeOut)
@@ -2546,10 +2755,7 @@ object Popup {
                                     lastShow?.invoke()
                                 }
                             }
-                            else -> pill.animate().translationY(0f)
-                                .setDuration(420)
-                                .setInterpolator(Motion.springBouncy)
-                                .start()
+                            else -> springBack()
                         }
                         true
                     }
@@ -3045,10 +3251,16 @@ object Popup {
                 capsuleWm = addedWm
                 capsuleParams = params
                 currentAddress = null
-                fun closeDisc() {
+                fun closeDisc(exitX: Float = 0f,
+                              exitY: Float = -12f) {
                     if (capsuleView !== wrap) return
                     discWrap.animate().alpha(0f)
-                        .translationY(-dp(12).toFloat())
+                        .translationX(discWrap.translationX +
+                            exitX * ctx.resources
+                                .displayMetrics.density)
+                        .translationY(discWrap.translationY +
+                            exitY * ctx.resources
+                                .displayMetrics.density)
                         .scaleX(dp(76).toFloat() / capW).scaleY(0.82f)
                         .setDuration(300)
                         .setInterpolator(Motion.easeIn)
@@ -3056,7 +3268,69 @@ object Popup {
                             closeCapsule(ctx, immediate = true)
                         }.start()
                 }
-                discWrap.setOnClickListener { closeDisc() }
+                // v2.1.9: disconnect capsule also closes by
+                // left / right / up swipe, tap still closes
+                var dDownX = 0f; var dDownY = 0f
+                var dDownT = 0L
+                discWrap.setOnTouchListener { _, e ->
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            dDownX = e.rawX; dDownY = e.rawY
+                            dDownT = e.eventTime
+                            discWrap.animate().cancel()
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dx = e.rawX - dDownX
+                            val dy = e.rawY - dDownY
+                            if (kotlin.math.abs(dx) >
+                                kotlin.math.abs(dy)) {
+                                discWrap.translationX =
+                                    dx.coerceIn(-dp(90).toFloat(),
+                                        dp(90).toFloat())
+                                discWrap.translationY = dy * 0.25f
+                                discWrap.alpha = 1f - 0.5f *
+                                    (kotlin.math.abs(dx) / dp(110))
+                                        .coerceIn(0f, 1f)
+                            } else if (dy < 0) {
+                                discWrap.translationY =
+                                    dy.coerceIn(-dp(44).toFloat(),
+                                        0f)
+                                discWrap.alpha = 1f - 0.55f *
+                                    (-dy / dp(60)).coerceIn(0f, 1f)
+                            }
+                            true
+                        }
+                        MotionEvent.ACTION_UP,
+                        MotionEvent.ACTION_CANCEL -> {
+                            val dx = e.rawX - dDownX
+                            val dy = e.rawY - dDownY
+                            val adx = kotlin.math.abs(dx)
+                            val ady = kotlin.math.abs(dy)
+                            when {
+                                adx > dp(48) && adx > ady ->
+                                    closeDisc(
+                                        exitX = if (dx > 0) 170f
+                                            else -170f, exitY = 0f)
+                                dy < -dp(26) && ady >= adx ->
+                                    closeDisc(exitY = -56f)
+                                adx < dp(12) && ady < dp(12) &&
+                                    e.eventTime - dDownT < 400 ->
+                                    closeDisc()
+                                else -> discWrap.animate()
+                                    .translationX(0f)
+                                    .translationY(0f).alpha(1f)
+                                    .scaleX(1f).scaleY(1f)
+                                    .setDuration(420)
+                                    .setInterpolator(
+                                        Motion.springBouncy)
+                                    .start()
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                }
                 discWrap.animate().alpha(1f).translationY(0f)
                     .scaleX(1f).scaleY(1f)
                     .setDuration(if (hadCapsule) 580 else 460)

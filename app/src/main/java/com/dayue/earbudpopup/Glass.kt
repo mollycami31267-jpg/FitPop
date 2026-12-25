@@ -56,8 +56,8 @@ object Motion {
     val easeOutQuint = PathInterpolator(0.23f, 1f, 0.32f, 1f)
     val easeIn = PathInterpolator(0.4f, 0f, 1f, 1f)
     /** v2.0.4: small elastic settle for pop-ins (landing moment only). */
-    val pop = OvershootInterpolator(2.0f)
-    val popSoft = OvershootInterpolator(1.45f)
+    val pop = OvershootInterpolator(2.35f)
+    val popSoft = OvershootInterpolator(1.75f)
 
     /**
      * v2.0.7: damped-spring curve for the card landing. Overshoots
@@ -84,8 +84,8 @@ object Motion {
      */
     val springBouncy = android.view.animation.Interpolator { t ->
         if (t <= 0f) 0f else if (t >= 1f) 1f
-        else 1f - kotlin.math.exp(-3.8f * t) *
-            kotlin.math.cos(9.6f * t)
+        else 1f - kotlin.math.exp(-3.5f * t) *
+            kotlin.math.cos(10.2f * t)
     }
 
     // v2.0.4: registry for looping animators (float / pulse / ken

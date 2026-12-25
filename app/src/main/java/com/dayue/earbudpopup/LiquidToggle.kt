@@ -189,8 +189,8 @@ private fun LiquidToggle(
                         val progress = dampedDragAnimation.pressProgress
                         blur(10f.dp.toPx() * (1f - progress))
                         lens(
-                            7f.dp.toPx() * progress,
-                            14f.dp.toPx() * progress,
+                            11f.dp.toPx() * progress,
+                            22f.dp.toPx() * progress,
                             chromaticAberration = true
                         )
                     },

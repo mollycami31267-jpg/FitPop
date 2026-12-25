@@ -466,7 +466,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         header.addView(headerTexts, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         header.addView(TextView(this).apply {
-            text = "v2.1.7"
+            text = "v2.1.9"
             textSize = 12f
             setTextColor(Color.parseColor("#2E5BFF"))
             typeface = Typeface.DEFAULT_BOLD
@@ -474,7 +474,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             setPadding(dp(12), dp(6), dp(12), dp(6))
             background = Glass.drawable(this@MainActivity, 14,
                 GlassVariant.LIGHT, fillAlphaScale = 0.62f,
-                liquid = 3.20f)
+                liquid = 3.65f)
         })
         root.addView(header)
 
@@ -502,7 +502,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             // the card; liquid rim/bevel strengthened.
             background = Glass.drawable(this@MainActivity, 28,
                 GlassVariant.LIGHT, fillAlphaScale = 0.50f,
-                liquid = 3.20f)
+                liquid = 3.65f)
             elevation = dp(5).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -557,7 +557,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             isAllCaps = false
             background = Glass.drawable(this@MainActivity, 16,
                 GlassVariant.TINTED, Color.parseColor("#2E7CF6"),
-                liquid = 3.00f)
+                liquid = 3.45f)
             elevation = dp(4).toFloat()
             Glass.pressMorph(this)
             layoutParams = LinearLayout.LayoutParams(
@@ -572,7 +572,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             isAllCaps = false
             background = Glass.drawable(this@MainActivity, 16,
                 GlassVariant.LIGHT, fillAlphaScale = 0.55f,
-                liquid = 3.00f)
+                liquid = 3.45f)
             Glass.pressMorph(this)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
@@ -643,7 +643,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     chip.background = if (sel) null
                     else Glass.drawable(this@MainActivity, 18,
                         GlassVariant.LIGHT, fillAlphaScale = 0.52f,
-                        liquid = 2.95f)
+                        liquid = 3.40f)
                     if (sel) moveIndicator(chip, animate)
                 }
             }
@@ -1179,7 +1179,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = Glass.drawable(this@MainActivity, 14,
                 GlassVariant.LIGHT, fillAlphaScale = 0.62f,
-                liquid = 2.90f)
+                liquid = 3.35f)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
@@ -1204,7 +1204,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             setPadding(dp(14), dp(10), dp(14), dp(10))
             background = Glass.drawable(this@MainActivity, 14,
                 GlassVariant.LIGHT, fillAlphaScale = 0.62f,
-                liquid = 2.90f)
+                liquid = 3.35f)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
@@ -1289,7 +1289,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val aboutCard = card()
         aboutCard.addView(title("关于"))
         aboutCard.addView(bodyText(
-            "FitPop · 版本 2.1.7 · 通用耳机助手\n" +
+            "FitPop · 版本 2.1.9 · 通用耳机助手\n" +
             "全品牌、全类型耳机连接弹窗 + 灵动岛。无联网权限，" +
             "不收集、不上传任何数据。"))
         // v2.0.34: liquid-glass diagnostics — Dayue's recording
@@ -1328,7 +1328,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             // travels with it as it slides between tabs
             background = Glass.drawable(this@MainActivity, 26,
                 GlassVariant.TINTED, Color.parseColor("#4A90F2"),
-                fillAlphaScale = 0.16f, liquid = 3.10f)
+                fillAlphaScale = 0.16f, liquid = 3.55f)
             elevation = dp(4).toFloat()
         }
         val navRow = LinearLayout(this).apply {
@@ -1601,7 +1601,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 fillAlphaScale =
                     if (android.os.Build.VERSION.SDK_INT >= 31)
                         0.20f else 0.85f,
-                liquid = 3.20f)
+                liquid = 3.65f)
             elevation = dp(14).toFloat()
             clipToOutline = true
             outlineProvider =
@@ -1913,7 +1913,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     navLens.setImageBitmap(null)
                     navWrap.background = Glass.drawable(
                         this@MainActivity, 32, GlassVariant.LIGHT,
-                        fillAlphaScale = 0.85f, liquid = 3.20f)
+                        fillAlphaScale = 0.85f, liquid = 3.65f)
                 } catch (t: Throwable) { /* static already */ }
             }
             fun captureNavBackdrop() {
