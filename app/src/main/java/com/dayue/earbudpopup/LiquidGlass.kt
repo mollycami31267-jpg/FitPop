@@ -79,6 +79,7 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
@@ -126,6 +127,52 @@ fun FitPopLiquidShell(
     onSelect: (Int) -> Unit
 ) {
     val backdrop = rememberLayerBackdrop()
+    // v2.2.0 adaptive glass quality (LiquidGlass renderScale
+    // idea, self-implemented): sustained long frames step the
+    // blur/lens strength down (glass stays, cheaper), smooth
+    // frames step it back up to full. Never removes glass.
+    val appCtx = LocalContext.current
+    var glassQuality by remember {
+        androidx.compose.runtime.mutableFloatStateOf(1f)
+    }
+    LaunchedEffect(Unit) {
+        if (!Prefs.adaptiveGlass(appCtx)) return@LaunchedEffect
+        var last = 0L
+        var slow = 0
+        var smoothSince = 0L
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                if (last != 0L) {
+                    val ms = (now - last) / 1_000_000f
+                    when {
+                        ms > 26f -> {
+                            slow++
+                            smoothSince = 0L
+                            if (slow >= 8 && glassQuality > 0.45f) {
+                                glassQuality =
+                                    (glassQuality * 0.75f)
+                                        .coerceAtLeast(0.45f)
+                                slow = 0
+                            }
+                        }
+                        ms < 18f -> {
+                            slow = 0
+                            if (smoothSince == 0L) smoothSince = now
+                            if (glassQuality < 1f &&
+                                now - smoothSince > 3_000_000_000L) {
+                                glassQuality =
+                                    (glassQuality / 0.75f)
+                                        .coerceAtMost(1f)
+                                smoothSince = now
+                            }
+                        }
+                        else -> { slow = 0; smoothSince = 0L }
+                    }
+                }
+                last = now
+            }
+        }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -149,6 +196,7 @@ fun FitPopLiquidShell(
             onTabSelected = onSelect,
             backdrop = backdrop,
             tabsCount = tabs.size,
+            glassQuality = glassQuality,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -262,6 +310,7 @@ private fun LiquidBottomTabs(
     onTabSelected: (index: Int) -> Unit,
     backdrop: Backdrop,
     tabsCount: Int,
+    glassQuality: Float = 1f,
     modifier: Modifier = Modifier,
     content: @Composable RowScope.() -> Unit
 ) {
@@ -385,8 +434,8 @@ private fun LiquidBottomTabs(
                     shape = { Capsule() },
                     effects = {
                         vibrancy()
-                        blur(12f.dp.toPx())
-                        lens(60f.dp.toPx(), 78f.dp.toPx(), depthEffect = true, chromaticAberration = true)
+                        blur((8f + 6f * glassQuality).dp.toPx())
+                        lens((52f + 22f * glassQuality).dp.toPx(), (68f + 26f * glassQuality).dp.toPx(), depthEffect = true, chromaticAberration = true)
                     },
                     layerBlock = {
                         val progress = dampedDragAnimation.pressProgress
@@ -454,8 +503,10 @@ private fun LiquidBottomTabs(
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
                         lens(
-                            (42f + 30f * progress).dp.toPx(),
-                            (66f + 40f * progress).dp.toPx(),
+                            (44f + 34f * progress).dp.toPx() *
+                                (0.72f + 0.28f * glassQuality),
+                            (70f + 46f * progress).dp.toPx() *
+                                (0.72f + 0.28f * glassQuality),
                             depthEffect = true,
                             chromaticAberration = true
                         )
@@ -496,6 +547,31 @@ private fun LiquidBottomTabs(
                 .height(56f.dp)
                 .fillMaxWidth(1f / tabsCount)
         )
+
+        // v2.2.0 specular top rim (Mohnish-style mirror edge):
+        // bright hairline along the capsule top, fades at ends
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(64f.dp)
+                .graphicsLayer { translationX = panelOffset }
+        ) {
+            val y = 1.2f.dp.toPx()
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0f),
+                        Color.White.copy(alpha = 0.85f),
+                        Color(0xFFBFE3FF).copy(alpha = 0.9f),
+                        Color.White.copy(alpha = 0.85f),
+                        Color.White.copy(alpha = 0f)
+                    )
+                ),
+                start = Offset(size.width * 0.08f, y),
+                end = Offset(size.width * 0.92f, y),
+                strokeWidth = 1.4f.dp.toPx()
+            )
+        }
 
         // v2.1.2: transparent gesture layer over the WHOLE
         // capsule: press/drag anywhere starts sliding the

@@ -1160,6 +1160,17 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 toast("打不开无障碍设置，请到系统设置里手动找")
             }
         })
+        // v2.2.0: animation preset + quick alerts
+        customCard.addView(chipRow("动画预设",
+            listOf("柔和" to 0, "利落" to 1, "弹跳" to 2),
+            { Prefs.animPreset(this) }) {
+            Prefs.setAnimPreset(this, it)
+            toast("动画预设已切换，点测试弹窗看看")
+        })
+        customCard.addView(switchRow("短提示胶囊（低电/充满）",
+            { Prefs.quickAlerts(this) }) {
+            Prefs.setQuickAlerts(this, it)
+        })
         islandBody.addView(customCard)
         val popupSetCard = card()
         popupSetCard.addView(title("个性化"))
@@ -1167,6 +1178,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
             { Prefs.liquidGlass(this) }) { v ->
             Prefs.setLiquidGlass(this, v)
             toast(if (v) "液态玻璃已开启" else "已切回普通样式")
+            recreate()
+        })
+        popupSetCard.addView(switchRow("自适应玻璃质量（掉帧自动降玻璃分辨率）",
+            { Prefs.adaptiveGlass(this) }) { v ->
+            Prefs.setAdaptiveGlass(this, v)
+            toast(if (v) "自适应玻璃已开启" else "玻璃始终全质量")
             recreate()
         })
         popupSetCard.addView(bodyText("底部按钮文字"))

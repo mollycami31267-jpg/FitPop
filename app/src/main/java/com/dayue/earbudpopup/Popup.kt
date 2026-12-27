@@ -2015,6 +2015,40 @@ object Popup {
         }
         pill.animate().cancel()
         val dens = context.resources.displayMetrics.density
+        // v2.2.0 particle dispersal: coloured dots burst from
+        // the capsule rim as it leaves (cosmetic, non-touchable)
+        try {
+            val parent = pill.parent as? FrameLayout
+            if (parent != null && pill.width > 0) {
+                val cols = intArrayOf(
+                    Color.parseColor("#8B7CFF"),
+                    Color.parseColor("#FF8FC0"),
+                    Color.parseColor("#22D3EE"),
+                    Color.parseColor("#FFD166"))
+                repeat(16) { i ->
+                    val dot = View(context).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(cols[i % cols.size])
+                        }
+                        isClickable = false
+                    }
+                    val sz = (4 + (i % 3) * 2) * dens
+                    parent.addView(dot, FrameLayout.LayoutParams(
+                        sz.toInt(), sz.toInt(),
+                        Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                        topMargin = (pill.top + pill.height / 2)
+                    })
+                    val ang = (i / 16f) * Math.PI * 2
+                    dot.animate()
+                        .translationX((kotlin.math.cos(ang) * 56 * dens).toFloat() + exitX * dens * 0.4f)
+                        .translationY((kotlin.math.sin(ang) * 26 * dens).toFloat() - 10 * dens)
+                        .alpha(0f).scaleX(0.3f).scaleY(0.3f)
+                        .setDuration(420)
+                        .setInterpolator(Motion.easeOut).start()
+                }
+            }
+        } catch (t: Throwable) { /* cosmetic only */ }
         pill.animate().alpha(0f)
             .translationX(pill.translationX + exitX * dens)
             .translationY(pill.translationY + exitY * dens)
@@ -2117,12 +2151,12 @@ object Popup {
             val gen = ++capsuleGen
             val density = ctx.resources.displayMetrics.density
             fun dp(v: Int) = (v * density).toInt()
-            val narrowH = dp(38)
+            val narrowH = dp(40) // v2.2.0 unified non-playing size
             val playH = dp(47)
             val margin = dp(12)
             val anchor = IslandAnchor.resolve(ctx, narrowH)
             val screenW = ctx.resources.displayMetrics.widthPixels
-            val narrowW = dp(148).coerceAtMost(screenW - dp(48))
+            val narrowW = dp(188).coerceAtMost(screenW - dp(48)) // v2.2.0 unified
             // v2.0.20: playing capsule shrunk again (~276x47dp)
             val wideW = min(screenW - dp(24), dp(276))
                 .coerceAtLeast(narrowW)
@@ -2159,6 +2193,7 @@ object Popup {
                 else if (airPods != null) airPodsText(airPods)
                 else "已连接"
             val batt = TextView(ctx).apply {
+                fontFeatureSettings = "tnum" // v2.2.0 tabular
                 text = battText
                 textSize = 13f
                 setTextColor(Color.WHITE)
@@ -2245,6 +2280,7 @@ object Popup {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val playBatt = TextView(ctx).apply {
+                fontFeatureSettings = "tnum"
                 text = battText
                 textSize = 10f
                 setTextColor(Color.argb(235, 255, 255, 255))
@@ -2299,6 +2335,36 @@ object Popup {
             pill.addView(neon, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT))
+            // v2.2.0 specular top rim line
+            pill.addView(View(ctx).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT,
+                    intArrayOf(Color.TRANSPARENT,
+                        Color.argb(190, 255, 255, 255),
+                        Color.argb(190, 191, 227, 255),
+                        Color.TRANSPARENT))
+                isClickable = false
+            }, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(1),
+                Gravity.TOP).apply {
+                leftMargin = dp(22); rightMargin = dp(22)
+                topMargin = dp(1)
+            })
+            // v2.2.0 quick-alert badge (low / full battery)
+            val alertBadge = TextView(ctx).apply {
+                textSize = 9f
+                setTextColor(Color.WHITE)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                alpha = 0f
+                isClickable = false
+            }
+            pill.addView(alertBadge, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.END or Gravity.TOP).apply {
+                rightMargin = dp(8); topMargin = dp(3)
+            })
             val ripple = View(ctx).apply {
                 background = GradientDrawable().apply {
                     cornerRadius = dp(22).toFloat()
@@ -2390,8 +2456,9 @@ object Popup {
                 }
                 if (growing) resizeWindow(targetW, targetH)
                 capsuleWidthAnim = ValueAnimator.ofFloat(0f, 1f).apply {
-                    duration = if (growing) 540 else 480
-                    interpolator = Motion.springSoft
+                    duration = Motion.presetDuration(ctx,
+                        if (growing) 540 else 480)
+                    interpolator = Motion.presetSpring(ctx)
                     addUpdateListener {
                         val f = it.animatedValue as Float
                         val w = (fromW + (targetW - fromW) * f).toInt()
@@ -2442,6 +2509,19 @@ object Popup {
                         else -> info.title
                     }
                     if (lyric.text?.toString() != main) {
+                        // v2.2.0 lyric line slides up into place
+                        if (wasPlaying) {
+                            lyric.translationY = dp(9).toFloat()
+                            lyric.alpha = 0.25f
+                            lyric.animate().translationY(0f).alpha(1f)
+                                .setDuration(340)
+                                .setInterpolator(Motion.easeOut).start()
+                            sub.translationY = dp(6).toFloat()
+                            sub.animate().translationY(0f)
+                                .setDuration(380)
+                                .setStartDelay(40)
+                                .setInterpolator(Motion.easeOut).start()
+                        }
                         lyric.text = main
                         lyric.isSelected = true
                         // shrink long lines to fit whole; marquee
@@ -2577,8 +2657,8 @@ object Popup {
                 pill.animate().translationX(0f).translationY(0f)
                     .rotation(0f).alpha(1f)
                     .scaleX(1f).scaleY(1f)
-                    .setDuration(460)
-                    .setInterpolator(Motion.springBouncy)
+                    .setDuration(Motion.presetDuration(ctx, 460))
+                    .setInterpolator(Motion.presetSpring(ctx))
                     .withEndAction { restoreAfterSwipe() }
                     .start()
             }
@@ -2773,8 +2853,15 @@ object Popup {
             capsuleParams = params
             pill.animate().alpha(1f).translationY(0f)
                 .scaleX(1f).scaleY(1f)
-                .setDuration(560)
-                .setInterpolator(Motion.springBouncy).start()
+                .setDuration(Motion.presetDuration(ctx, 560))
+                .setInterpolator(Motion.presetSpring(ctx)).start()
+            // v2.2.0 bluetooth/device icon slides INTO capsule
+            capIcon.translationX = -dp(30).toFloat()
+            capIcon.alpha = 0f
+            capIcon.animate().translationX(0f).alpha(1f)
+                .setStartDelay(70)
+                .setDuration(Motion.presetDuration(ctx, 520))
+                .setInterpolator(Motion.presetSpring(ctx)).start()
             Motion.popIn(capIcon, delayMs = 90, fromScale = 0.4f,
                 durationMs = 540, fromRotation = -18f)
             Motion.popIn(dot, delayMs = 230, fromScale = 0.2f,
@@ -2795,8 +2882,32 @@ object Popup {
                 capsuleBatteryValue = -1
                 refreshCapsuleGlow()
             }
-            capsuleGlowFlash(Color.parseColor("#8B7CFF"),
-                delayMs = 200, peakAlpha = 190)
+            val lowBatt = battery in 0..Prefs.lowBattThreshold(ctx) &&
+                Prefs.lowBattThreshold(ctx) > 0
+            capsuleGlowFlash(
+                if (lowBatt) Color.parseColor("#FF5A5A")
+                else Color.parseColor("#8B7CFF"),
+                delayMs = 200, peakAlpha = 210)
+            if (Prefs.quickAlerts(ctx) &&
+                (lowBatt || battery >= 95)) {
+                alertBadge.text = if (lowBatt) "电量低" else "已充满"
+                alertBadge.background = GradientDrawable().apply {
+                    cornerRadius = dp(9).toFloat()
+                    setColor(if (lowBatt)
+                        Color.parseColor("#E5484D")
+                        else Color.parseColor("#30A46C"))
+                }
+                alertBadge.scaleX = 0.4f; alertBadge.scaleY = 0.4f
+                alertBadge.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    .setStartDelay(420)
+                    .setDuration(Motion.presetDuration(ctx, 420))
+                    .setInterpolator(Motion.presetSpring(ctx))
+                    .withEndAction {
+                        alertBadge.animate().alpha(0f)
+                            .setStartDelay(1900).setDuration(320)
+                            .start()
+                    }.start()
+            }
             scheduleCapsuleHide(ctx)
             if (Prefs.nowPlaying(ctx) && NowPlaying.hasPermission(ctx)) {
                 syncCapsuleNp(
@@ -3177,10 +3288,9 @@ object Popup {
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     leftMargin = dp(7) })
-                val capW = min(
-                    ctx.resources.displayMetrics.widthPixels - dp(64),
-                    dp(196) + deviceName.length * dp(13))
-                    .coerceAtLeast(dp(120))
+                // v2.2.0 unified non-playing capsule size
+                val capW = dp(188).coerceAtMost(
+                    ctx.resources.displayMetrics.widthPixels - dp(48))
                 // window must fit the previous (possibly playing)
                 // capsule size so the shrink is never clipped
                 val winW = max(capW, if (hadCapsule) prevCapW else 0) + dp(24)

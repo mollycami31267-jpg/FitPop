@@ -88,6 +88,20 @@ object Motion {
             kotlin.math.cos(10.2f * t)
     }
 
+    /** v2.2.0 preset spring: Smooth/Snappy/Bouncy. */
+    fun presetSpring(context: Context): android.view.animation.Interpolator =
+        when (Prefs.animPreset(context)) {
+            0 -> springSoft
+            1 -> spring
+            else -> springBouncy
+        }
+    fun presetDuration(context: Context, baseMs: Long): Long =
+        when (Prefs.animPreset(context)) {
+            0 -> (baseMs * 1.18f).toLong()
+            1 -> (baseMs * 0.78f).toLong()
+            else -> baseMs
+        }
+
     // v2.0.4: registry for looping animators (float / pulse / ken
     // burns) so they can be cancelled as a tree when a popup or page
     // goes away — no background spinning, no battery drain.

@@ -150,6 +150,24 @@ object Prefs {
     fun setDynamicIsland(context: Context, v: Boolean) =
         sp(context).edit().putBoolean("dynamic_island", v).apply()
 
+    /** v2.2.0 animation preset: 0 Smooth / 1 Snappy / 2 Bouncy (default, existing feel). */
+    fun animPreset(context: Context): Int =
+        sp(context).getInt("anim_preset", 2).coerceIn(0, 2)
+    fun setAnimPreset(context: Context, v: Int) =
+        sp(context).edit().putInt("anim_preset", v.coerceIn(0, 2)).apply()
+
+    /** v2.2.0 adaptive glass quality (LiquidGlass renderScale idea). */
+    fun adaptiveGlass(context: Context): Boolean =
+        sp(context).getBoolean("adaptive_glass", true)
+    fun setAdaptiveGlass(context: Context, v: Boolean) =
+        sp(context).edit().putBoolean("adaptive_glass", v).apply()
+
+    /** v2.2.0 quick-alert short capsule hints (low battery / full). */
+    fun quickAlerts(context: Context): Boolean =
+        sp(context).getBoolean("quick_alerts", true)
+    fun setQuickAlerts(context: Context, v: Boolean) =
+        sp(context).edit().putBoolean("quick_alerts", v).apply()
+
     /** v2.0.13: last island/popup exception, shown in settings so a
      *  failure is diagnosable from a screenshot instead of a crash. */
     fun lastIslandError(context: Context): String? =

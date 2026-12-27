@@ -102,8 +102,8 @@ EXTRA_PKGS="$(cat "$WORK/aarx/packages.txt")"
   --extra-packages "$EXTRA_PKGS" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 69 \
-  --version-name 2.1.9 \
+  --version-code 70 \
+  --version-name 2.2.0 \
   "${RES_ZIPS[@]}"
 
 find "$WORK/gen" -name '*.java' > "$WORK/r-sources.txt"
@@ -162,6 +162,7 @@ echo "Signing with: $KEYSTORE"
 "$BT/apksigner" sign \
   --ks "$KEYSTORE" \
   --ks-pass pass:android --key-pass pass:android \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
   --out "$WORK/EarbudPopup-debug.apk" \
   "$WORK/aligned.apk"
 "$BT/apksigner" verify --verbose "$WORK/EarbudPopup-debug.apk"
