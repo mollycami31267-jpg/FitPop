@@ -81,7 +81,6 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -149,7 +148,7 @@ fun FitPopLiquidShell(
                         ms > 26f -> {
                             slow++
                             smoothSince = 0L
-                            if (slow >= 6 && glassQuality > 0.45f) {
+                            if (slow >= 8 && glassQuality > 0.45f) {
                                 glassQuality =
                                     (glassQuality * 0.75f)
                                         .coerceAtLeast(0.45f)
@@ -160,7 +159,7 @@ fun FitPopLiquidShell(
                             slow = 0
                             if (smoothSince == 0L) smoothSince = now
                             if (glassQuality < 1f &&
-                                now - smoothSince > 2_500_000_000L) {
+                                now - smoothSince > 3_000_000_000L) {
                                 glassQuality =
                                     (glassQuality / 0.75f)
                                         .coerceAtMost(1f)
@@ -336,7 +335,6 @@ private fun LiquidBottomTabs(
             }
         }
         val animationScope = rememberCoroutineScope()
-        val hostView = LocalView.current
         var currentIndex by remember {
             mutableIntStateOf(selectedTabIndex())
         }
@@ -353,8 +351,6 @@ private fun LiquidBottomTabs(
                 var downTime = 0L
                 var moved = 0f
                 var finger = 0f
-                var lastT = 0L
-                var vel = 0f // tabs per second, smoothed
             }
         }
         val dampedDragAnimation = remember(animationScope) {
@@ -375,19 +371,12 @@ private fun LiquidBottomTabs(
                     gesture.downTime = System.currentTimeMillis()
                     gesture.moved = 0f
                     gesture.finger = target
-                    gesture.lastT = System.currentTimeMillis()
-                    gesture.vel = 0f
                     updateValue(target)
                 },
                 onDragStopped = {
                     val isTap = gesture.moved <
                         with(density) { 14f.dp.toPx() } &&
                         System.currentTimeMillis() - gesture.downTime < 450L
-                    // v2.3.0 fling landing: project the
-                    // finger by its release velocity so a
-                    // fast flick carries to the next tab
-                    val projected = gesture.finger +
-                        gesture.vel * 0.16f
                     val targetIndex = if (isTap) {
                         // tap: select the tab under the finger
                         kotlin.math.floor(
@@ -395,14 +384,11 @@ private fun LiquidBottomTabs(
                                 with(density) { 4f.dp.toPx() }) / tabWidth
                         ).toInt().fastCoerceIn(0, tabsCount - 1)
                     } else {
-                        projected.fastRoundToInt()
+                        gesture.finger.fastRoundToInt()
                             .fastCoerceIn(0, tabsCount - 1)
                     }
                     gesture.finger = targetIndex.toFloat()
                     if (targetIndex != currentIndex) {
-                        // v2.3.0 landing haptic tick
-                        hostView.performHapticFeedback(
-                            android.view.HapticFeedbackConstants.CLOCK_TICK)
                         // flow below animates + notifies
                         currentIndex = targetIndex
                     } else {
@@ -416,11 +402,6 @@ private fun LiquidBottomTabs(
                     }
                 },
                 onDrag = { _, dragAmount ->
-                    val nowMs = System.currentTimeMillis()
-                    val dtMs = (nowMs - gesture.lastT).coerceAtLeast(1L)
-                    gesture.lastT = nowMs
-                    val instVel = dragAmount.x / tabWidth * 1000f / dtMs
-                    gesture.vel = gesture.vel * 0.65f + instVel * 0.35f
                     gesture.moved += abs(dragAmount.x)
                     gesture.finger =
                         (gesture.finger + dragAmount.x / tabWidth)
@@ -453,8 +434,8 @@ private fun LiquidBottomTabs(
                     shape = { Capsule() },
                     effects = {
                         vibrancy()
-                        blur((9f + 7f * glassQuality).dp.toPx())
-                        lens((60f + 28f * glassQuality).dp.toPx(), (78f + 32f * glassQuality).dp.toPx(), depthEffect = true, chromaticAberration = true)
+                        blur((8f + 6f * glassQuality).dp.toPx())
+                        lens((52f + 22f * glassQuality).dp.toPx(), (68f + 26f * glassQuality).dp.toPx(), depthEffect = true, chromaticAberration = true)
                     },
                     layerBlock = {
                         val progress = dampedDragAnimation.pressProgress
@@ -489,8 +470,8 @@ private fun LiquidBottomTabs(
                         vibrancy()
                         blur(8f.dp.toPx())
                         lens(
-                            38f.dp.toPx() * progress,
-                            48f.dp.toPx() * progress
+                            32f.dp.toPx() * progress,
+                            40f.dp.toPx() * progress
                         )
                     },
                     highlight = {
@@ -522,10 +503,10 @@ private fun LiquidBottomTabs(
                     effects = {
                         val progress = dampedDragAnimation.pressProgress
                         lens(
-                            (50f + 42f * progress).dp.toPx() *
-                                (0.68f + 0.32f * glassQuality),
-                            (78f + 54f * progress).dp.toPx() *
-                                (0.68f + 0.32f * glassQuality),
+                            (44f + 34f * progress).dp.toPx() *
+                                (0.72f + 0.28f * glassQuality),
+                            (70f + 46f * progress).dp.toPx() *
+                                (0.72f + 0.28f * glassQuality),
                             depthEffect = true,
                             chromaticAberration = true
                         )
@@ -549,10 +530,10 @@ private fun LiquidBottomTabs(
                         scaleX = dampedDragAnimation.scaleX
                         scaleY = dampedDragAnimation.scaleY
                         val velocity = dampedDragAnimation.velocity / 10f
-                        scaleX /= 1f - (velocity * 1.18f)
-                            .fastCoerceIn(-0.35f, 0.35f)
-                        scaleY *= 1f - (velocity * 0.46f)
-                            .fastCoerceIn(-0.35f, 0.35f)
+                        scaleX /= 1f - (velocity * 0.95f)
+                            .fastCoerceIn(-0.28f, 0.28f)
+                        scaleY *= 1f - (velocity * 0.35f)
+                            .fastCoerceIn(-0.28f, 0.28f)
                     },
                     onDrawSurface = {
                         val progress = dampedDragAnimation.pressProgress
@@ -619,10 +600,10 @@ internal class DampedDragAnimation(
     val onDragStopped: DampedDragAnimation.() -> Unit,
     val onDrag: DampedDragAnimation.(size: IntSize, dragAmount: Offset) -> Unit
 ) {
-    private val valueAnimationSpec = spring(0.72f, 640f, visibilityThreshold)
+    private val valueAnimationSpec = spring(0.78f, 560f, visibilityThreshold)
     private val velocityAnimationSpec =
         spring(0.5f, 300f, visibilityThreshold * 10f)
-    private val pressProgressAnimationSpec = spring(0.82f, 900f, 0.001f)
+    private val pressProgressAnimationSpec = spring(0.85f, 760f, 0.001f)
     private val scaleXAnimationSpec = spring(0.55f, 380f, 0.001f)
     private val scaleYAnimationSpec = spring(0.66f, 380f, 0.001f)
 

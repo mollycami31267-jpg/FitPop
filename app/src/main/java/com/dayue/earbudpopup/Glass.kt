@@ -87,14 +87,6 @@ object Motion {
         else 1f - kotlin.math.exp(-3.5f * t) *
             kotlin.math.cos(10.2f * t)
     }
-    /** v2.3.0: liquid landing — ~14% overshoot with a visible
-     *  second settle, ends exactly at rest. Popup card landing
-     *  only (translation/scale/rotation, never alpha). */
-    val springLiquid = android.view.animation.Interpolator { t ->
-        if (t <= 0f) 0f else if (t >= 1f) 1f
-        else 1f - kotlin.math.exp(-3.1f * t) *
-            kotlin.math.cos(11.0f * t)
-    }
 
     /** v2.2.0 preset spring: Smooth/Snappy/Bouncy. */
     fun presetSpring(context: Context): android.view.animation.Interpolator =
@@ -164,8 +156,8 @@ object Motion {
         view.alpha = 0f
         view.translationY = risePx
         view.translationX = slidePx
-        view.scaleX = 0.94f
-        view.scaleY = 0.94f
+        view.scaleX = 0.955f
+        view.scaleY = 0.955f
         view.animate().alpha(1f).translationY(0f).translationX(0f)
             .scaleX(1f).scaleY(1f)
             .setStartDelay(delayMs).setDuration(durationMs)
@@ -442,7 +434,7 @@ class GlassDrawable(
             // fringe (cyan left / pink right), inner bottom glow
             // and a diagonal specular band — all cached shaders,
             // no RenderEffect / backdrop sampling (that crashed).
-            val chromaA = (82 * liquid).toInt().coerceAtMost(242)
+            val chromaA = (64 * liquid).toInt().coerceAtMost(235)
             chromaShader = LinearGradient(
                 rect.left, 0f, rect.right, 0f,
                 intArrayOf(
@@ -459,7 +451,7 @@ class GlassDrawable(
             specShader = LinearGradient(
                 rect.left, rect.top, rect.right, rect.bottom,
                 intArrayOf(Color.TRANSPARENT,
-                    Color.argb((56 * liquid).toInt().coerceAtMost(145),
+                    Color.argb((42 * liquid).toInt().coerceAtMost(130),
                         255, 255, 255), Color.TRANSPARENT,
                     Color.argb((24 * liquid).toInt().coerceAtMost(90),
                         255, 255, 255), Color.TRANSPARENT),
@@ -496,7 +488,7 @@ class GlassDrawable(
         // brightest at top (light side), fading inward so the
         // centre stays clean — static fake of edge lensing.
         // v2.0.31: band alphas scale with `liquid`.
-        val bevelSteps = intArrayOf(104, 72, 46, 26, 13)
+        val bevelSteps = intArrayOf(88, 58, 36, 20, 10)
             .map { (it * liquid).toInt().coerceAtMost(248) }
             .toIntArray()
         for (i in bevelSteps.indices) {
@@ -532,7 +524,7 @@ class GlassDrawable(
             paint.shader = LinearGradient(
                 fx - fw, rect.top, fx + fw, rect.bottom,
                 intArrayOf(Color.TRANSPARENT,
-                    Color.argb((84 * liquid).toInt().coerceAtMost(185),
+                    Color.argb((66 * liquid).toInt().coerceAtMost(170),
                         255, 255, 255),
                     Color.argb((26 * liquid).toInt().coerceAtMost(100),
                         170, 215, 255),
@@ -592,10 +584,7 @@ object Glass {
                     v.animate().cancel()
                     // v2.0.4: deeper press + elastic rebound so taps
                     // feel alive, still instant on the way down
-                    // v2.3.0: anisotropic liquid squash —
-                    // wider than tall, like pressing a gel
-                    v.animate().scaleX(0.955f).scaleY(0.885f)
-                        .setDuration(90)
+                    v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(90)
                         .setInterpolator(Motion.easeOut).start()
                     (v.background as? GlassDrawable)?.let { gd ->
                         android.animation.ValueAnimator.ofFloat(
@@ -611,8 +600,8 @@ object Glass {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.animate().cancel()
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(500)
-                        .setInterpolator(OvershootInterpolator(4.1f)).start()
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(420)
+                        .setInterpolator(OvershootInterpolator(3.4f)).start()
                     (v.background as? GlassDrawable)?.let { gd ->
                         android.animation.ValueAnimator.ofFloat(
                             gd.boost, 0f).apply {
@@ -704,23 +693,6 @@ class GlassThumbDrawable(private val radius: Float) : Drawable() {
  */
 class GlassRimView(context: Context, private val radiusDp: Int) : View(context) {
     var shimmer: Float = -1f // kept for compatibility; no-op in v1.3.2
-    /** v2.3.0: 0..1 travelling specular highlight along the
-     *  top rim; -1 = off. One-shot sweep on popup entrance. */
-    var flow: Float = -1f
-        set(v) { field = v; invalidate() }
-    fun sweep(delayMs: Long = 0, durationMs: Long = 1500) {
-        val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs; startDelay = delayMs
-            interpolator = Motion.easeOut
-            addUpdateListener { flow = it.animatedValue as Float }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(a: android.animation.Animator) { flow = -1f }
-                override fun onAnimationCancel(a: android.animation.Animator) { flow = -1f }
-            })
-            start()
-        }
-        Motion.registerLoop(this, anim)
-    }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rim = RectF()
     private var rimShader: LinearGradient? = null
@@ -742,48 +714,17 @@ class GlassRimView(context: Context, private val radiusDp: Int) : View(context) 
             rimShader = LinearGradient(
                 0f, rim.top, 0f, rim.bottom,
                 intArrayOf(
-                    Color.argb(150, 255, 255, 255),
-                    Color.argb(34, 255, 255, 255),
-                    Color.argb(22, 255, 255, 255)),
+                    Color.argb(110, 255, 255, 255),
+                    Color.argb(26, 255, 255, 255),
+                    Color.argb(16, 255, 255, 255)),
                 floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP)
-            // v2.3.0 chromatic fringe: cyan left / pink right
-            chromaShader = LinearGradient(
-                rim.left, 0f, rim.right, 0f,
-                intArrayOf(
-                    Color.argb(72, 80, 200, 255), Color.TRANSPARENT,
-                    Color.TRANSPARENT,
-                    Color.argb(72, 255, 140, 205)),
-                floatArrayOf(0f, 0.18f, 0.82f, 1f), Shader.TileMode.CLAMP)
         }
         val r = radiusDp * resources.displayMetrics.density
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.2f
+        paint.strokeWidth = 1f
         paint.shader = rimShader
         canvas.drawRoundRect(rim, r, r, paint)
-        paint.shader = chromaShader
-        paint.strokeWidth = 2f
-        canvas.drawRoundRect(rim, r, r, paint)
         paint.shader = null
-        // v2.3.0 flowing specular: bright segment glides
-        // along the top rim, fading in/out at the ends
-        if (flow in 0f..1f) {
-            val cx = width * (0.08f + 0.84f * flow)
-            val seg = width * 0.22f
-            val a = (kotlin.math.sin(flow * Math.PI) * 220).toInt()
-                .coerceIn(0, 255)
-            paint.strokeWidth = 2.4f
-            paint.shader = LinearGradient(
-                cx - seg, 0f, cx + seg, 0f,
-                intArrayOf(Color.TRANSPARENT,
-                    Color.argb(a, 255, 255, 255),
-                    Color.argb(a / 2, 190, 225, 255),
-                    Color.TRANSPARENT),
-                floatArrayOf(0f, 0.5f, 0.68f, 1f), Shader.TileMode.CLAMP)
-            canvas.drawLine(
-                max(r, cx - seg), 1.2f,
-                min(width - r, cx + seg), 1.2f, paint)
-            paint.shader = null
-        }
     }
 }
 

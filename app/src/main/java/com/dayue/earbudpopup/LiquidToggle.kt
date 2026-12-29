@@ -102,7 +102,7 @@ private fun LiquidToggle(
             valueRange = 0f..1f,
             visibilityThreshold = 0.001f,
             initialScale = 1f,
-            pressedScale = 1.58f, // v2.3.0 press lens grows more
+            pressedScale = 1.5f,
             onDragStarted = {},
             onDragStopped = {
                 if (didDrag) {
@@ -189,8 +189,8 @@ private fun LiquidToggle(
                         val progress = dampedDragAnimation.pressProgress
                         blur(10f.dp.toPx() * (1f - progress))
                         lens(
-                            14f.dp.toPx() * progress,
-                            28f.dp.toPx() * progress,
+                            11f.dp.toPx() * progress,
+                            22f.dp.toPx() * progress,
                             chromaticAberration = true
                         )
                     },
@@ -219,10 +219,10 @@ private fun LiquidToggle(
                         scaleX = dampedDragAnimation.scaleX
                         scaleY = dampedDragAnimation.scaleY
                         val velocity = dampedDragAnimation.velocity / 50f
-                        scaleX /= 1f - (velocity * 1.15f)
-                            .fastCoerceIn(-0.34f, 0.34f)
-                        scaleY *= 1f - (velocity * 0.44f)
-                            .fastCoerceIn(-0.34f, 0.34f)
+                        scaleX /= 1f - (velocity * 0.95f)
+                            .fastCoerceIn(-0.28f, 0.28f)
+                        scaleY *= 1f - (velocity * 0.35f)
+                            .fastCoerceIn(-0.28f, 0.28f)
                     },
                     onDrawSurface = {
                         val progress = dampedDragAnimation.pressProgress

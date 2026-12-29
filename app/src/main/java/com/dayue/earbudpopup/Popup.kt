@@ -1488,15 +1488,11 @@ object Popup {
             run {
                 // v2.0.7: spring landing — card rises, overshoots a
                 // touch, settles; alpha on its own quicker curve
-                // v2.3.0: liquid spring landing (more
-                // overshoot + second settle), same start
-                // time and duration — no added delay
                 root.animate()
                     .translationY(0f).scaleX(1f).scaleY(1f).rotation(0f)
                     .setDuration(760)
-                    .setInterpolator(Motion.springLiquid)
+                    .setInterpolator(Motion.springBouncy)
                     .start()
-                rim?.sweep(delayMs = 180, durationMs = 1500)
                 ValueAnimator.ofFloat(0f, 1f).apply {
                     duration = 240
                     interpolator = Motion.easeOut
@@ -1538,7 +1534,7 @@ object Popup {
             }
             // v2.0.9: name slides in from the left, battery from
             // the right — layers arrive from different directions
-            Motion.riseIn(topCol, delayMs = 70, risePx = dp(14).toFloat(),
+            Motion.riseIn(topCol, delayMs = 90, risePx = dp(14).toFloat(),
                 durationMs = 600, slidePx = -dp(26).toFloat())
             statusDot?.let {
                 Motion.popIn(it, delayMs = 190, fromScale = 0.2f,
@@ -1551,7 +1547,7 @@ object Popup {
                     risePx = dp(10).toFloat(), durationMs = 580,
                     slidePx = dp(24).toFloat())
             }
-            Motion.riseIn(barPanel, delayMs = 160, risePx = dp(26).toFloat(),
+            Motion.riseIn(barPanel, delayMs = 190, risePx = dp(26).toFloat(),
                 durationMs = 640)
             // v2.0.9: inside the panel, rows stagger too — song
             // row slides, buttons pop one by one, volume rises last
@@ -1561,11 +1557,11 @@ object Popup {
             }
             for (i in 0 until ctrlRow.childCount) {
                 Motion.popIn(ctrlRow.getChildAt(i),
-                    delayMs = 320L + i * 65L, fromScale = 0.4f,
+                    delayMs = 350L + i * 70L, fromScale = 0.4f,
                     durationMs = 520,
                     fromRotation = if (i == 1) 0f else if (i == 0) -14f else 14f)
             }
-            Motion.riseIn(volRow, delayMs = 450, risePx = dp(14).toFloat(),
+            Motion.riseIn(volRow, delayMs = 480, risePx = dp(14).toFloat(),
                 durationMs = 560)
             // v2.0.7/2.0.9: album cover breathes + sways while up
             npArtWrapRef?.let {
@@ -1574,7 +1570,7 @@ object Popup {
                 Motion.swayLoop(it, ampDeg = 1.5f,
                     periodMs = 3600, startDelayMs = 1000)
             }
-            Motion.riseIn(pillWrap, delayMs = 400, risePx = dp(18).toFloat(),
+            Motion.riseIn(pillWrap, delayMs = 420, risePx = dp(18).toFloat(),
                 durationMs = 580)
             welcomeReveal(pill, delayMs = 500)
             pillShimmer.sweep(delayMs = 980, durationMs = 850, repeats = 2)
@@ -1678,9 +1674,9 @@ object Popup {
             root.translationY = dp(108).toFloat()
             root.pivotX = cardW / 2f
             root.pivotY = cardH.toFloat()
-            root.scaleX = 0.905f
-            root.scaleY = 0.905f
-            root.rotation = -2.0f
+            root.scaleX = 0.93f
+            root.scaleY = 0.93f
+            root.rotation = -1.4f
             val addedWm = addIslandWindow(ctx, windowRoot, params, wm)
                 ?: return@postNow
             view = windowRoot
@@ -1943,8 +1939,8 @@ object Popup {
         capsuleBatteryValue = to
         capsuleCountAnim = ValueAnimator.ofFloat(
             from.toFloat(), to.toFloat()).apply {
-            duration = 760; startDelay = delayMs
-            interpolator = Motion.springSoft
+            duration = 700; startDelay = delayMs
+            interpolator = Motion.easeOut
             addUpdateListener {
                 val v = it.animatedValue as Float
                 val t = "${kotlin.math.round(v).toInt()}%"
@@ -1959,12 +1955,6 @@ object Popup {
                     capsulePlayBattLabel?.text = "$to%"
                     capsulePlayBattIcon?.level = to
                     capsulePlayBattIcon?.displayLevel = to.toFloat()
-                    // v2.3.0 number lands with a small pop
-                    label.animate().cancel()
-                    label.scaleX = 1.28f; label.scaleY = 1.28f
-                    label.animate().scaleX(1f).scaleY(1f)
-                        .setDuration(380)
-                        .setInterpolator(Motion.pop).start()
                     refreshCapsuleGlow()
                     if (to >= 95) capsuleGlowFlash(
                         Palette.GREEN, peakAlpha = 220)
@@ -2480,17 +2470,6 @@ object Popup {
                         val lp = pill.layoutParams
                         lp.width = w; lp.height = h
                         pill.layoutParams = lp
-                        // v2.3.0 liquid bulge mid-morph: the
-                        // capsule swells sideways and squashes
-                        // vertically like a gel drop, then
-                        // settles; corner radius tracks height
-                        val bulge = kotlin.math.sin(
-                            f.coerceIn(0f, 1f) * Math.PI).toFloat()
-                        pill.scaleX = 1f + 0.035f * bulge
-                        pill.scaleY = 1f - 0.05f * bulge
-                        try {
-                            capsuleBg?.cornerRadius = h / 2f
-                        } catch (t: Throwable) { /* cosmetic */ }
                     }
                     addListener(object :
                         android.animation.AnimatorListenerAdapter() {
@@ -2504,11 +2483,6 @@ object Popup {
                             if (cancelled) return
                             capsuleVisualW = targetW
                             capsuleVisualH = targetH
-                            pill.scaleX = 1f; pill.scaleY = 1f
-                            try {
-                                capsuleBg?.cornerRadius =
-                                    targetH / 2f
-                            } catch (t: Throwable) { /* cosmetic */ }
                             val lp = pill.layoutParams
                             lp.width = targetW; lp.height = targetH
                             pill.layoutParams = lp
@@ -2537,19 +2511,16 @@ object Popup {
                     if (lyric.text?.toString() != main) {
                         // v2.2.0 lyric line slides up into place
                         if (wasPlaying) {
-                            lyric.translationY = dp(10).toFloat()
-                            lyric.alpha = 0.15f
-                            lyric.scaleX = 0.94f; lyric.scaleY = 0.94f
+                            lyric.translationY = dp(9).toFloat()
+                            lyric.alpha = 0.25f
                             lyric.animate().translationY(0f).alpha(1f)
-                                .scaleX(1f).scaleY(1f)
-                                .setDuration(400)
-                                .setInterpolator(Motion.springSoft).start()
-                            sub.translationY = dp(7).toFloat()
-                            sub.alpha = 0.3f
-                            sub.animate().translationY(0f).alpha(1f)
-                                .setDuration(420)
-                                .setStartDelay(55)
-                                .setInterpolator(Motion.springSoft).start()
+                                .setDuration(340)
+                                .setInterpolator(Motion.easeOut).start()
+                            sub.translationY = dp(6).toFloat()
+                            sub.animate().translationY(0f)
+                                .setDuration(380)
+                                .setStartDelay(40)
+                                .setInterpolator(Motion.easeOut).start()
                         }
                         lyric.text = main
                         lyric.isSelected = true
@@ -2585,18 +2556,12 @@ object Popup {
                             .setInterpolator(Motion.springSoft).start()
                         playLayout.visibility = View.VISIBLE
                         playLayout.animate().cancel()
-                        playLayout.scaleX = 0.94f
-                        playLayout.scaleY = 0.94f
-                        playLayout.translationY = dp(4).toFloat()
                         playLayout.animate().alpha(1f)
-                            .scaleX(1f).scaleY(1f).translationY(0f)
-                            .setDuration(420)
-                            .setInterpolator(Motion.springSoft).start()
+                            .setDuration(340)
+                            .setInterpolator(Motion.easeOut).start()
                         normalRow.animate().cancel()
                         normalRow.animate().alpha(0f)
-                            .scaleX(0.92f).scaleY(0.92f)
-                            .translationY(-dp(3).toFloat())
-                            .setDuration(240)
+                            .setDuration(220)
                             .withEndAction {
                                 if (capsulePlaying)
                                     normalRow.visibility = View.GONE
@@ -2610,17 +2575,12 @@ object Popup {
                     neon.setActive(false)
                     normalRow.visibility = View.VISIBLE
                     normalRow.animate().cancel()
-                    normalRow.scaleX = 0.92f; normalRow.scaleY = 0.92f
-                    normalRow.translationY = -dp(3).toFloat()
                     normalRow.animate().alpha(1f)
-                        .scaleX(1f).scaleY(1f).translationY(0f)
-                        .setDuration(400)
-                        .setInterpolator(Motion.springSoft).start()
+                        .setDuration(300)
+                        .setInterpolator(Motion.easeOut).start()
                     playLayout.animate().cancel()
                     playLayout.animate().alpha(0f)
-                        .scaleX(0.94f).scaleY(0.94f)
-                        .translationY(dp(4).toFloat())
-                        .setDuration(280)
+                        .setDuration(260)
                         .withEndAction {
                             if (!capsulePlaying)
                                 playLayout.visibility = View.GONE
@@ -2937,20 +2897,14 @@ object Popup {
                         Color.parseColor("#E5484D")
                         else Color.parseColor("#30A46C"))
                 }
-                alertBadge.scaleX = 0.3f; alertBadge.scaleY = 0.3f
-                alertBadge.rotation = -8f
+                alertBadge.scaleX = 0.4f; alertBadge.scaleY = 0.4f
                 alertBadge.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                    .rotation(0f)
                     .setStartDelay(420)
-                    .setDuration(Motion.presetDuration(ctx, 460))
+                    .setDuration(Motion.presetDuration(ctx, 420))
                     .setInterpolator(Motion.presetSpring(ctx))
                     .withEndAction {
-                        // v2.3.0 exit shrinks away, not just fades
                         alertBadge.animate().alpha(0f)
-                            .scaleX(0.55f).scaleY(0.55f)
-                            .translationY(-dp(4).toFloat())
-                            .setStartDelay(1900).setDuration(340)
-                            .setInterpolator(Motion.easeIn)
+                            .setStartDelay(1900).setDuration(320)
                             .start()
                     }.start()
             }
@@ -3236,9 +3190,9 @@ object Popup {
             .translationY(max(v.translationY,
                 v.height.toFloat() *
                     (if (exitSink) 0.75f else 0.55f + 0.35f * flingF)))
-            .scaleX(if (exitSink) 0.90f else 0.945f)
-            .scaleY(if (exitSink) 0.90f else 0.935f)
-            .rotation(if (exitSink) -2.8f else v.rotation - 1.3f)
+            .scaleX(if (exitSink) 0.92f else 0.97f)
+            .scaleY(if (exitSink) 0.92f else 0.97f)
+            .rotation(if (exitSink) -2.4f else v.rotation - 0.7f)
             .setDuration(
                 if (exitSink) 360
                 else (260 - 110 * flingF).toLong().coerceAtLeast(140))

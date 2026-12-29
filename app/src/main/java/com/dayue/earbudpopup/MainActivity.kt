@@ -107,7 +107,7 @@ half4 main(float2 p) {
     float insideP = smoothstep(2.0 * den, -6.0 * den, dP);
     float bevelP = 20.0 * den;
     float tP = smoothstep(bevelP, 0.0, -dP) * insideP;
-    float lensK = 0.48 + uBoost * 0.22;
+    float lensK = 0.42 + uBoost * 0.20;
     offset += (pillC - p) * lensK * insideP;
     offset += nP * (tP * tP) * (24.0 + uBoost * 20.0) * den;
 
@@ -202,7 +202,7 @@ half4 main(float2 p) {
     float2 rel = pillC - p;
     float rNorm = clamp(length(rel) /
         max(uPill.z * 0.5, 1.0), 0.0, 1.0);
-    float lensK = 0.58 + uBoost * 0.24 +
+    float lensK = 0.52 + uBoost * 0.22 +
         rNorm * rNorm * 0.20;
     float2 offset = rel * lensK * inside;
     // strong edge bend in the bevel band
