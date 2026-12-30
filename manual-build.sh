@@ -102,8 +102,8 @@ EXTRA_PKGS="$(cat "$WORK/aarx/packages.txt")"
   --extra-packages "$EXTRA_PKGS" \
   --min-sdk-version 26 \
   --target-sdk-version 35 \
-  --version-code 70 \
-  --version-name 2.2.0 \
+  --version-code 74 \
+  --version-name 2.3.0 \
   "${RES_ZIPS[@]}"
 
 find "$WORK/gen" -name '*.java' > "$WORK/r-sources.txt"

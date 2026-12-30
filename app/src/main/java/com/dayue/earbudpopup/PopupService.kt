@@ -168,6 +168,16 @@ object Prefs {
     fun setQuickAlerts(context: Context, v: Boolean) =
         sp(context).edit().putBoolean("quick_alerts", v).apply()
 
+    /** v2.3.0 live activities (实况) master switch. */
+    fun liveActivity(context: Context): Boolean =
+        sp(context).getBoolean("live_activity", true)
+    fun setLiveActivity(context: Context, v: Boolean) =
+        sp(context).edit().putBoolean("live_activity", v).apply()
+    fun chargingLive(context: Context): Boolean =
+        sp(context).getBoolean("charging_live", true)
+    fun setChargingLive(context: Context, v: Boolean) =
+        sp(context).edit().putBoolean("charging_live", v).apply()
+
     /** v2.0.13: last island/popup exception, shown in settings so a
      *  failure is diagnosable from a screenshot instead of a crash. */
     fun lastIslandError(context: Context): String? =

@@ -107,7 +107,7 @@ half4 main(float2 p) {
     float insideP = smoothstep(2.0 * den, -6.0 * den, dP);
     float bevelP = 20.0 * den;
     float tP = smoothstep(bevelP, 0.0, -dP) * insideP;
-    float lensK = 0.42 + uBoost * 0.20;
+    float lensK = 0.48 + uBoost * 0.22;
     offset += (pillC - p) * lensK * insideP;
     offset += nP * (tP * tP) * (24.0 + uBoost * 20.0) * den;
 
@@ -202,7 +202,7 @@ half4 main(float2 p) {
     float2 rel = pillC - p;
     float rNorm = clamp(length(rel) /
         max(uPill.z * 0.5, 1.0), 0.0, 1.0);
-    float lensK = 0.52 + uBoost * 0.22 +
+    float lensK = 0.58 + uBoost * 0.24 +
         rNorm * rNorm * 0.20;
     float2 offset = rel * lensK * inside;
     // strong edge bend in the bevel band
@@ -465,8 +465,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
         })
         header.addView(headerTexts, LinearLayout.LayoutParams(
             0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        // Real versionName from the package (was hardcoded
+        // v2.1.9 long after the app moved on).
+        val appVersionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (t: Throwable) { null } ?: "2.3.0"
         header.addView(TextView(this).apply {
-            text = "v2.1.9"
+            text = "v$appVersionName"
             textSize = 12f
             setTextColor(Color.parseColor("#2E5BFF"))
             typeface = Typeface.DEFAULT_BOLD
@@ -523,7 +528,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 }, null, null, null)
             setTextColor(dashInk)
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, 0, 0, dp(8))
+            includeFontPadding = true
+            setPadding(0, dp(4), 0, dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         fun sectionHead(t: String, sub: String) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -548,6 +557,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
             textSize = 14f
             setTextColor(dashMuted)
             setLineSpacing(0f, 1.32f)
+            includeFontPadding = true
+            // Explicit measured height: rows must never overlap
+            // the next row, even at large font scales.
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         fun primaryButton(t: String, onClick: () -> Unit) = Button(this).apply {
             text = t
@@ -560,8 +575,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 liquid = 3.45f)
             elevation = dp(4).toFloat()
             Glass.pressMorph(this)
+            minHeight = dp(50)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(50)
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
             setOnClickListener { onClick() }
         }
@@ -574,10 +592,59 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 GlassVariant.LIGHT, fillAlphaScale = 0.55f,
                 liquid = 3.45f)
             Glass.pressMorph(this)
+            minHeight = dp(46)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(46)
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(8) }
             setOnClickListener { onClick() }
+        }
+
+        // Permission buttons reflect live state: when already
+        // granted they read "已开启 ✓", are disabled, and never
+        // jump to settings or toast "go turn it on" (that toast
+        // misled Dayue while the permission was already on).
+        // State re-checks on every refresh()/onResume.
+        fun permButton(offLabel: String, onLabel: String,
+                       isOn: () -> Boolean,
+                       openSettings: () -> Unit): Button {
+            lateinit var btn: Button
+            fun sync() {
+                val on = isOn()
+                btn.text = if (on) onLabel else offLabel
+                btn.isEnabled = !on
+                btn.alpha = if (on) 0.65f else 1f
+            }
+            btn = ghostButton(offLabel) {
+                if (isOn()) {
+                    toast(onLabel)
+                    sync()
+                } else {
+                    openSettings()
+                }
+            }
+            islandPosUpdaters.add { sync() }
+            sync()
+            return btn
+        }
+        fun openNotifListenerSettings() {
+            try {
+                startActivity(Intent(
+                    Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                toast("找到 FitPop 并开启通知使用权")
+            } catch (t: Throwable) {
+                toast("打不开系统设置，请到 设置 → 通知使用权 里手动开启")
+            }
+        }
+        fun openA11ySettings() {
+            try {
+                startActivity(Intent(
+                    Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                toast("找到「FitPop · 灵动岛高图层」并开启")
+            } catch (t: Throwable) {
+                toast("打不开无障碍设置，请到系统设置里手动找")
+            }
         }
 
         // chip selector row: options = label to value; get/set via prefs
@@ -771,13 +838,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
             toast(if (v) "已开启，点测试弹窗看看" else "已关闭")
             refreshNowPlaying()
         })
-        npCard.addView(ghostButton("打开「通知使用权」设置") {
-            try {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                toast("在列表里找到「FitPop」并允许")
-            } catch (t: Throwable) {
-                toast("打不开系统设置，请到 设置 → 通知使用权 里手动开启")
-            }
+        npCard.addView(permButton(
+            "打开「通知使用权」设置", "通知使用权已开启 ✓",
+            { NowPlaying.hasPermission(this) }) {
+            openNotifListenerSettings()
         })
         // mini player (visible when something is playing)
         val mini = LinearLayout(this).apply {
@@ -1151,14 +1215,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         islandErrText()
         islandPosUpdaters.add { islandErrText() }
         customCard.addView(islandErr)
-        customCard.addView(ghostButton("打开无障碍设置（开启灵动岛高图层）") {
-            try {
-                startActivity(Intent(
-                    Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                toast("找到「FitPop · 灵动岛高图层」并开启")
-            } catch (t: Throwable) {
-                toast("打不开无障碍设置，请到系统设置里手动找")
-            }
+        customCard.addView(permButton(
+            "打开无障碍设置（开启灵动岛高图层）",
+            "无障碍高图层已开启 ✓",
+            { IslandAccessibilityService.isEnabledInSettings(this) }) {
+            openA11ySettings()
         })
         // v2.2.0: animation preset + quick alerts
         customCard.addView(chipRow("动画预设",
@@ -1172,6 +1233,45 @@ class MainActivity : androidx.activity.ComponentActivity() {
             Prefs.setQuickAlerts(this, it)
         })
         islandBody.addView(customCard)
+        // v2.3.0 实况 live activities — its own card so the
+        // long description, status rows, buttons and switches
+        // each measure their own height and never overlap.
+        val liveCard = card()
+        liveCard.addView(title("实况与高图层"))
+        liveCard.addView(bodyText(
+            "实况活动：下载/安装/上传等进行中通知的进度、计时/录音/导航的持续时间、充电电量，会以灵动岛胶囊实时显示。只显示应用名/标题/进度，不显示通知正文。实况需要「通知使用权」（读取进行中通知的进度）；胶囊盖过状态栏需要上面的无障碍高图层。无障碍服务只画胶囊，不读屏、不代点、不收集数据，FitPop 没有联网权限。"))
+        val liveStatus = bodyText("")
+        fun liveStatusText() {
+            val notif = NowPlaying.hasPermission(this)
+            val a11y = IslandAccessibilityService.isEnabledInSettings(this)
+            liveStatus.text = "通知使用权：" + (if (notif) "已开启 ✓" else "未开启 ✗") +
+                "\n无障碍高图层：" + (if (a11y) "已开启 ✓" else "未开启 ✗")
+        }
+        liveStatusText()
+        islandPosUpdaters.add { liveStatusText() }
+        liveCard.addView(liveStatus)
+        liveCard.addView(permButton(
+            "打开「通知使用权」设置（实况需要）", "通知使用权已开启 ✓",
+            { NowPlaying.hasPermission(this) }) {
+            openNotifListenerSettings()
+        })
+        liveCard.addView(permButton(
+            "打开无障碍设置（高图层）", "无障碍高图层已开启 ✓",
+            { IslandAccessibilityService.isEnabledInSettings(this) }) {
+            openA11ySettings()
+        })
+        liveCard.addView(switchRow("实况活动（进度/计时胶囊）",
+            { Prefs.liveActivity(this) }) {
+            Prefs.setLiveActivity(this, it)
+            LiveActivity.onSettingsChanged(this)
+            toast(if (it) "实况已开启" else "实况已关闭")
+        })
+        liveCard.addView(switchRow("充电实况（插电显示电量）",
+            { Prefs.chargingLive(this) }) {
+            Prefs.setChargingLive(this, it)
+            LiveActivity.onSettingsChanged(this)
+        })
+        islandBody.addView(liveCard)
         val popupSetCard = card()
         popupSetCard.addView(title("个性化"))
         popupSetCard.addView(switchRow("液态玻璃（Liquid Glass）",
@@ -1306,7 +1406,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val aboutCard = card()
         aboutCard.addView(title("关于"))
         aboutCard.addView(bodyText(
-            "FitPop · 版本 2.1.9 · 通用耳机助手\n" +
+            "FitPop · 版本 $appVersionName · 通用耳机助手\n" +
             "全品牌、全类型耳机连接弹窗 + 灵动岛。无联网权限，" +
             "不收集、不上传任何数据。"))
         // v2.0.34: liquid-glass diagnostics — Dayue's recording

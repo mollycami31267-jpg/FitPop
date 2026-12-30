@@ -33,7 +33,7 @@ class MediaListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         NowPlaying.listenerConnected = true
-        try { activeNotifications?.forEach { NowPlaying.noteNotification(it) } }
+        try { activeNotifications?.forEach { NowPlaying.noteNotification(it); LiveActivity.onNotification(this, it, false) } }
         catch (t: Throwable) { /* best effort */ }
     }
 
@@ -41,12 +41,12 @@ class MediaListenerService : NotificationListenerService() {
     // their media notification text. Capture title/text/subText of
     // media notifications (read-only, in-memory) as a lyric source.
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        try { sbn?.let { NowPlaying.noteNotification(it) } }
+        try { sbn?.let { NowPlaying.noteNotification(it); LiveActivity.onNotification(this, it, false) } }
         catch (t: Throwable) { /* best effort */ }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        try { sbn?.packageName?.let { NowPlaying.forgetNotification(it) } }
+        try { sbn?.let { NowPlaying.forgetNotification(it.packageName); LiveActivity.onNotification(this, it, true) } }
         catch (t: Throwable) { /* best effort */ }
     }
 

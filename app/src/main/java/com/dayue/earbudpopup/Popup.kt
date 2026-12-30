@@ -192,6 +192,14 @@ object Popup {
     private var capsuleTitle: TextView? = null
     private var capsuleCover: ImageView? = null
     private var capsulePlaying = false
+    // v2.3.0 priority fix: disconnect capsule is brief (2.2s)
+    // and blocks live only for that flash; connect/paused
+    // capsules yield to live. capsuleShownAtMs lets live tell
+    // "live arrived after connect" (take over now) from
+    // "connect arrived over live" (connect shows briefly,
+    // then live returns).
+    private var capsuleDisconnect = false
+    private var capsuleShownAtMs = 0L
     private var capsuleVisualW = 0
     private var capsuleWidthAnim: ValueAnimator? = null
     private var capsuleHideRunnable: Runnable? = null
@@ -249,6 +257,7 @@ object Popup {
             Prefs.nowPlaying(ctx); Prefs.theme(ctx)
             NowPlaying.hasPermission(ctx)
             ensureOrientationWatcher(ctx)
+            LiveActivity.ensure(ctx)
         } catch (t: Throwable) { /* prewarm is best-effort */ }
     }
 
@@ -318,7 +327,8 @@ object Popup {
                 islandRestoreOnPortrait = true
             // fade/shrink away; preview likewise. Bottom card
             // is deliberately not touched.
-            if (capsuleView != null) closeCapsule(ctx)
+            if (capsuleView != null) closeCapsule(ctx,
+                notifyLive = false)
             if (previewView != null) closeIslandPreview(ctx)
             return
         }
@@ -344,6 +354,23 @@ object Popup {
         showCapsule(ctx, t, capsuleArgsBattery, capsuleArgsAirPods)
     }
 
+    /** v2.3.0 live priority: only playing (highest) and the
+     *  brief disconnect flash block live activities. The
+     *  connect / paused capsule yields instead of queueing
+     *  live behind a manual swipe. */
+    internal fun capsuleBlocksLive(): Boolean =
+        capsuleView != null && (capsulePlaying || capsuleDisconnect)
+    internal fun capsuleTransientPresent(): Boolean =
+        capsuleView != null && !capsulePlaying && !capsuleDisconnect
+    internal fun capsuleShownAtMs(): Long = capsuleShownAtMs
+    internal fun yieldCapsuleToLive(context: Context): Boolean {
+        if (!capsuleTransientPresent()) return false
+        closeCapsule(context, notifyLive = false)
+        return true
+    }
+    internal fun isLandscapeNow(context: Context): Boolean =
+        isLandscape(context)
+
     /** v2.0.13: record island failures for settings diagnosis. */
     internal fun noteIslandError(context: Context, where: String,
                                  t: Throwable) {
@@ -360,7 +387,8 @@ object Popup {
         handler.post {
             try {
                 val ctx = appCtx ?: return@post
-                closeCapsule(ctx, immediate = true)
+                closeCapsule(ctx, immediate = true,
+                    notifyLive = false)
                 closeIslandPreview(ctx)
             } catch (t: Throwable) { /* never crash the service */ }
         }
@@ -1488,11 +1516,15 @@ object Popup {
             run {
                 // v2.0.7: spring landing — card rises, overshoots a
                 // touch, settles; alpha on its own quicker curve
+                // v2.3.0: liquid spring landing (more
+                // overshoot + second settle), same start
+                // time and duration — no added delay
                 root.animate()
                     .translationY(0f).scaleX(1f).scaleY(1f).rotation(0f)
                     .setDuration(760)
-                    .setInterpolator(Motion.springBouncy)
+                    .setInterpolator(Motion.springLiquid)
                     .start()
+                rim?.sweep(delayMs = 180, durationMs = 1500)
                 ValueAnimator.ofFloat(0f, 1f).apply {
                     duration = 240
                     interpolator = Motion.easeOut
@@ -1534,7 +1566,7 @@ object Popup {
             }
             // v2.0.9: name slides in from the left, battery from
             // the right — layers arrive from different directions
-            Motion.riseIn(topCol, delayMs = 90, risePx = dp(14).toFloat(),
+            Motion.riseIn(topCol, delayMs = 70, risePx = dp(14).toFloat(),
                 durationMs = 600, slidePx = -dp(26).toFloat())
             statusDot?.let {
                 Motion.popIn(it, delayMs = 190, fromScale = 0.2f,
@@ -1547,7 +1579,7 @@ object Popup {
                     risePx = dp(10).toFloat(), durationMs = 580,
                     slidePx = dp(24).toFloat())
             }
-            Motion.riseIn(barPanel, delayMs = 190, risePx = dp(26).toFloat(),
+            Motion.riseIn(barPanel, delayMs = 160, risePx = dp(26).toFloat(),
                 durationMs = 640)
             // v2.0.9: inside the panel, rows stagger too — song
             // row slides, buttons pop one by one, volume rises last
@@ -1557,11 +1589,11 @@ object Popup {
             }
             for (i in 0 until ctrlRow.childCount) {
                 Motion.popIn(ctrlRow.getChildAt(i),
-                    delayMs = 350L + i * 70L, fromScale = 0.4f,
+                    delayMs = 320L + i * 65L, fromScale = 0.4f,
                     durationMs = 520,
                     fromRotation = if (i == 1) 0f else if (i == 0) -14f else 14f)
             }
-            Motion.riseIn(volRow, delayMs = 480, risePx = dp(14).toFloat(),
+            Motion.riseIn(volRow, delayMs = 450, risePx = dp(14).toFloat(),
                 durationMs = 560)
             // v2.0.7/2.0.9: album cover breathes + sways while up
             npArtWrapRef?.let {
@@ -1570,7 +1602,7 @@ object Popup {
                 Motion.swayLoop(it, ampDeg = 1.5f,
                     periodMs = 3600, startDelayMs = 1000)
             }
-            Motion.riseIn(pillWrap, delayMs = 420, risePx = dp(18).toFloat(),
+            Motion.riseIn(pillWrap, delayMs = 400, risePx = dp(18).toFloat(),
                 durationMs = 580)
             welcomeReveal(pill, delayMs = 500)
             pillShimmer.sweep(delayMs = 980, durationMs = 850, repeats = 2)
@@ -1674,9 +1706,9 @@ object Popup {
             root.translationY = dp(108).toFloat()
             root.pivotX = cardW / 2f
             root.pivotY = cardH.toFloat()
-            root.scaleX = 0.93f
-            root.scaleY = 0.93f
-            root.rotation = -1.4f
+            root.scaleX = 0.905f
+            root.scaleY = 0.905f
+            root.rotation = -2.0f
             val addedWm = addIslandWindow(ctx, windowRoot, params, wm)
                 ?: return@postNow
             view = windowRoot
@@ -1939,8 +1971,8 @@ object Popup {
         capsuleBatteryValue = to
         capsuleCountAnim = ValueAnimator.ofFloat(
             from.toFloat(), to.toFloat()).apply {
-            duration = 700; startDelay = delayMs
-            interpolator = Motion.easeOut
+            duration = 760; startDelay = delayMs
+            interpolator = Motion.springSoft
             addUpdateListener {
                 val v = it.animatedValue as Float
                 val t = "${kotlin.math.round(v).toInt()}%"
@@ -1955,6 +1987,12 @@ object Popup {
                     capsulePlayBattLabel?.text = "$to%"
                     capsulePlayBattIcon?.level = to
                     capsulePlayBattIcon?.displayLevel = to.toFloat()
+                    // v2.3.0 number lands with a small pop
+                    label.animate().cancel()
+                    label.scaleX = 1.28f; label.scaleY = 1.28f
+                    label.animate().scaleX(1f).scaleY(1f)
+                        .setDuration(380)
+                        .setInterpolator(Motion.pop).start()
                     refreshCapsuleGlow()
                     if (to >= 95) capsuleGlowFlash(
                         Palette.GREEN, peakAlpha = 220)
@@ -1980,11 +2018,12 @@ object Popup {
     // it never morphs into the card. Tap toggles the bottom card,
     // swipe up closes the capsule. Playing music widens it
     // (cover + equalizer + title); it stays while playing and
-    // shrinks away ~12s after pause / connect.
+    // shrinks away ~4s after connect, ~12s after pause.
     private fun closeCapsule(context: Context,
                              immediate: Boolean = false,
                              exitX: Float = 0f,
-                             exitY: Float = -12f) {
+                             exitY: Float = -12f,
+                             notifyLive: Boolean = true) {
         capsuleHideRunnable?.let { handler.removeCallbacks(it) }
         capsuleHideRunnable = null
         capsuleTicker?.let { handler.removeCallbacks(it) }
@@ -2005,12 +2044,18 @@ object Popup {
         capsuleGlowAnim?.cancel(); capsuleGlowAnim = null
         capsuleBatteryValue = -1
         capsulePlaying = false
+        capsuleDisconnect = false
+        capsuleShownAtMs = 0L
         Motion.cancelTree(v)
         val mgr = wm ?: context.applicationContext
             .getSystemService(Context.WINDOW_SERVICE) as WindowManager
         if (immediate || pill == null) {
             try { mgr.removeViewImmediate(v) }
             catch (t: Throwable) { /* already gone */ }
+            if (notifyLive) handler.postDelayed({
+                try { LiveActivity.refreshExternal(context) }
+                catch (t: Throwable) {}
+            }, 60)
             return
         }
         pill.animate().cancel()
@@ -2060,16 +2105,30 @@ object Popup {
                 try { mgr.removeView(v) }
                 catch (t: Throwable) { /* already gone */ }
             }.start()
+        // queued live activity takes the top back once the
+        // earbud capsule is gone (auto-hide / swipe / pause)
+        if (notifyLive) handler.postDelayed({
+            try { LiveActivity.refreshExternal(context) }
+            catch (t: Throwable) {}
+        }, 360)
     }
 
-    private fun scheduleCapsuleHide(context: Context) {
+    private fun scheduleCapsuleHide(context: Context,
+                                    delayMs: Long = 4000) {
         capsuleHideRunnable?.let { handler.removeCallbacks(it) }
+        capsuleHideRunnable = null
+        if (capsulePlaying) return // playing capsule stays
         val r = Runnable {
-            if (capsulePlaying) scheduleCapsuleHide(context)
-            else closeCapsule(context)
+            capsuleHideRunnable = null
+            if (!capsulePlaying) closeCapsule(context)
         }
         capsuleHideRunnable = r
-        handler.postDelayed(r, 12000)
+        handler.postDelayed(r, delayMs)
+    }
+
+    private fun cancelCapsuleHide() {
+        capsuleHideRunnable?.let { handler.removeCallbacks(it) }
+        capsuleHideRunnable = null
     }
 
 
@@ -2147,7 +2206,11 @@ object Popup {
         }
         islandLandscape = false
         try {
-            closeCapsule(ctx, immediate = true)
+            // connect/playing capsule takes the top briefly;
+            // live window hides but its activity is kept and
+            // returns when this capsule yields/auto-hides
+            LiveActivity.onEarbudCapsuleShown(ctx)
+            closeCapsule(ctx, immediate = true, notifyLive = false)
             val gen = ++capsuleGen
             val density = ctx.resources.displayMetrics.density
             fun dp(v: Int) = (v * density).toInt()
@@ -2194,6 +2257,7 @@ object Popup {
                 else "已连接"
             val batt = TextView(ctx).apply {
                 fontFeatureSettings = "tnum" // v2.2.0 tabular
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 text = battText
                 textSize = 13f
                 setTextColor(Color.WHITE)
@@ -2326,6 +2390,14 @@ object Popup {
             pill.addView(playLayout, FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT))
+            // v2.3.0 music live: real-time playback progress line
+            val playProgress = ProgressLineView(ctx)
+            playLayout.addView(playProgress, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, dp(3),
+                Gravity.BOTTOM).apply {
+                leftMargin = dp(46); rightMargin = dp(44)
+                bottomMargin = dp(4)
+            })
             // neon ring overlay (playing only, replaces groove)
             val neon = NeonBorderView(ctx).apply {
                 cornerDp = 22f
@@ -2470,6 +2542,17 @@ object Popup {
                         val lp = pill.layoutParams
                         lp.width = w; lp.height = h
                         pill.layoutParams = lp
+                        // v2.3.0 liquid bulge mid-morph: the
+                        // capsule swells sideways and squashes
+                        // vertically like a gel drop, then
+                        // settles; corner radius tracks height
+                        val bulge = kotlin.math.sin(
+                            f.coerceIn(0f, 1f) * Math.PI).toFloat()
+                        pill.scaleX = 1f + 0.035f * bulge
+                        pill.scaleY = 1f - 0.05f * bulge
+                        try {
+                            capsuleBg?.cornerRadius = h / 2f
+                        } catch (t: Throwable) { /* cosmetic */ }
                     }
                     addListener(object :
                         android.animation.AnimatorListenerAdapter() {
@@ -2483,6 +2566,11 @@ object Popup {
                             if (cancelled) return
                             capsuleVisualW = targetW
                             capsuleVisualH = targetH
+                            pill.scaleX = 1f; pill.scaleY = 1f
+                            try {
+                                capsuleBg?.cornerRadius =
+                                    targetH / 2f
+                            } catch (t: Throwable) { /* cosmetic */ }
                             val lp = pill.layoutParams
                             lp.width = targetW; lp.height = targetH
                             pill.layoutParams = lp
@@ -2511,16 +2599,19 @@ object Popup {
                     if (lyric.text?.toString() != main) {
                         // v2.2.0 lyric line slides up into place
                         if (wasPlaying) {
-                            lyric.translationY = dp(9).toFloat()
-                            lyric.alpha = 0.25f
+                            lyric.translationY = dp(10).toFloat()
+                            lyric.alpha = 0.15f
+                            lyric.scaleX = 0.94f; lyric.scaleY = 0.94f
                             lyric.animate().translationY(0f).alpha(1f)
-                                .setDuration(340)
-                                .setInterpolator(Motion.easeOut).start()
-                            sub.translationY = dp(6).toFloat()
-                            sub.animate().translationY(0f)
-                                .setDuration(380)
-                                .setStartDelay(40)
-                                .setInterpolator(Motion.easeOut).start()
+                                .scaleX(1f).scaleY(1f)
+                                .setDuration(400)
+                                .setInterpolator(Motion.springSoft).start()
+                            sub.translationY = dp(7).toFloat()
+                            sub.alpha = 0.3f
+                            sub.animate().translationY(0f).alpha(1f)
+                                .setDuration(420)
+                                .setStartDelay(55)
+                                .setInterpolator(Motion.springSoft).start()
                         }
                         lyric.text = main
                         lyric.isSelected = true
@@ -2547,6 +2638,10 @@ object Popup {
                             .start()
                     }
                     if (!wasPlaying) {
+                        batt.text = battText
+                        try { (dot.background as? GradientDrawable)
+                            ?.setColor(Palette.GREEN) }
+                        catch (t: Throwable) {}
                         playIconWrap.scaleX = 0.4f
                         playIconWrap.scaleY = 0.4f
                         playIconWrap.rotation = -18f
@@ -2556,38 +2651,76 @@ object Popup {
                             .setInterpolator(Motion.springSoft).start()
                         playLayout.visibility = View.VISIBLE
                         playLayout.animate().cancel()
+                        playLayout.scaleX = 0.94f
+                        playLayout.scaleY = 0.94f
+                        playLayout.translationY = dp(4).toFloat()
                         playLayout.animate().alpha(1f)
-                            .setDuration(340)
-                            .setInterpolator(Motion.easeOut).start()
+                            .scaleX(1f).scaleY(1f).translationY(0f)
+                            .setDuration(420)
+                            .setInterpolator(Motion.springSoft).start()
                         normalRow.animate().cancel()
                         normalRow.animate().alpha(0f)
-                            .setDuration(220)
+                            .scaleX(0.92f).scaleY(0.92f)
+                            .translationY(-dp(3).toFloat())
+                            .setDuration(240)
                             .withEndAction {
                                 if (capsulePlaying)
                                     normalRow.visibility = View.GONE
                             }.start()
                     }
                     neon.setActive(true)
+                    if (info.durationMs > 0 && info.positionMs >= 0)
+                        playProgress.animateTo(
+                            info.positionMs.toFloat() / info.durationMs,
+                            true)
                     setCapsuleSize(wideW, playH)
                 } else if (wasPlaying) {
-                    // paused: neon dims to a static faint ring,
-                    // back to the normal capsule, hide in ~12s
+                    // v2.3.0 paused live capsule: small capsule
+                    // shows 已暂停 for a while (scheduleCapsuleHide)
                     neon.setActive(false)
+                    playProgress.stopNow()
+                    batt.text = "⏸ 已暂停"
+                    try { (dot.background as? GradientDrawable)
+                        ?.setColor(Color.parseColor("#FFD166")) }
+                    catch (t: Throwable) {}
                     normalRow.visibility = View.VISIBLE
                     normalRow.animate().cancel()
+                    normalRow.scaleX = 0.92f; normalRow.scaleY = 0.92f
+                    normalRow.translationY = -dp(3).toFloat()
                     normalRow.animate().alpha(1f)
-                        .setDuration(300)
-                        .setInterpolator(Motion.easeOut).start()
+                        .scaleX(1f).scaleY(1f).translationY(0f)
+                        .setDuration(400)
+                        .setInterpolator(Motion.springSoft).start()
                     playLayout.animate().cancel()
                     playLayout.animate().alpha(0f)
-                        .setDuration(260)
+                        .scaleX(0.94f).scaleY(0.94f)
+                        .translationY(dp(4).toFloat())
+                        .setDuration(280)
                         .withEndAction {
                             if (!capsulePlaying)
                                 playLayout.visibility = View.GONE
                         }.start()
                     setCapsuleSize(narrowW, narrowH)
                 }
-                if (!playing) scheduleCapsuleHide(ctx)
+                // v2.3.0 priority fix: schedule hide ONLY on
+                // transitions. The 1s ticker re-syncs constantly;
+                // rescheduling on every sync kept the connect
+                // capsule up forever, covering live activities.
+                when {
+                    playing -> cancelCapsuleHide()
+                    wasPlaying -> {
+                        // paused capsule ~12s, but queued live
+                        // yields it within a second (see
+                        // LiveActivity) so live shows on pause
+                        scheduleCapsuleHide(ctx, 12000)
+                        handler.postDelayed({
+                            try { LiveActivity.refreshExternal(ctx) }
+                            catch (t: Throwable) {}
+                        }, 650)
+                    }
+                    // initial connect sync: the 4s auto-hide
+                    // scheduled at show time stands
+                }
             }
             // v2.1.9 gestures: tap toggles the bottom card;
             // swipe LEFT / RIGHT / UP closes the capsule
@@ -2850,6 +2983,8 @@ object Popup {
             capsuleView = wrap
             capsulePill = pill
             capsuleWm = addedWm
+            capsuleDisconnect = false
+            capsuleShownAtMs = System.currentTimeMillis()
             capsuleParams = params
             pill.animate().alpha(1f).translationY(0f)
                 .scaleX(1f).scaleY(1f)
@@ -2897,14 +3032,20 @@ object Popup {
                         Color.parseColor("#E5484D")
                         else Color.parseColor("#30A46C"))
                 }
-                alertBadge.scaleX = 0.4f; alertBadge.scaleY = 0.4f
+                alertBadge.scaleX = 0.3f; alertBadge.scaleY = 0.3f
+                alertBadge.rotation = -8f
                 alertBadge.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                    .rotation(0f)
                     .setStartDelay(420)
-                    .setDuration(Motion.presetDuration(ctx, 420))
+                    .setDuration(Motion.presetDuration(ctx, 460))
                     .setInterpolator(Motion.presetSpring(ctx))
                     .withEndAction {
+                        // v2.3.0 exit shrinks away, not just fades
                         alertBadge.animate().alpha(0f)
-                            .setStartDelay(1900).setDuration(320)
+                            .scaleX(0.55f).scaleY(0.55f)
+                            .translationY(-dp(4).toFloat())
+                            .setStartDelay(1900).setDuration(340)
+                            .setInterpolator(Motion.easeIn)
                             .start()
                     }.start()
             }
@@ -3004,7 +3145,7 @@ object Popup {
           try {
             islandGen++
             val ctx = context.applicationContext
-            closeCapsule(ctx, immediate = true)
+            closeCapsule(ctx, immediate = true, notifyLive = false)
             val density = ctx.resources.displayMetrics.density
             fun dp(v: Int) = (v * density).toInt()
             val capsuleH = dp(40)
@@ -3190,9 +3331,9 @@ object Popup {
             .translationY(max(v.translationY,
                 v.height.toFloat() *
                     (if (exitSink) 0.75f else 0.55f + 0.35f * flingF)))
-            .scaleX(if (exitSink) 0.92f else 0.97f)
-            .scaleY(if (exitSink) 0.92f else 0.97f)
-            .rotation(if (exitSink) -2.4f else v.rotation - 0.7f)
+            .scaleX(if (exitSink) 0.90f else 0.945f)
+            .scaleY(if (exitSink) 0.90f else 0.935f)
+            .rotation(if (exitSink) -2.8f else v.rotation - 1.3f)
             .setDuration(
                 if (exitSink) 360
                 else (260 - 110 * flingF).toLong().coerceAtLeast(140))
@@ -3225,7 +3366,10 @@ object Popup {
             val prevPlaying = capsulePlaying
             val hadCapsule = capsuleView != null && prevCapW > 0
             dismissNow(context)
-            closeCapsule(context, immediate = true)
+            LiveActivity.onEarbudCapsuleShown(
+                context.applicationContext)
+            closeCapsule(context, immediate = true,
+                notifyLive = false)
             // v2.0.16: disconnect shows as a top island capsule
             // (✕ + name + 已断开) that shrinks away, island mode only
             // v2.0.21: in landscape no island at all, so the
@@ -3360,6 +3504,8 @@ object Popup {
                 capsulePill = capsule
                 capsuleWm = addedWm
                 capsuleParams = params
+                capsuleDisconnect = true
+                capsuleShownAtMs = System.currentTimeMillis()
                 currentAddress = null
                 fun closeDisc(exitX: Float = 0f,
                               exitY: Float = -12f) {
